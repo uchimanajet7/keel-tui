@@ -2,6 +2,7 @@ import Foundation
 
 struct Cell: Equatable {
     var char: Character
+    var isContinuation = false
     var foregroundColor: Color
 
     /// When this is nil, it does not mean the default background color.
@@ -13,11 +14,13 @@ struct Cell: Equatable {
 
     init(
         char: Character,
+        isContinuation: Bool = false,
         foregroundColor: Color = .default,
         backgroundColor: Color? = nil,
         attributes: CellAttributes = CellAttributes()
     ) {
         self.char = char
+        self.isContinuation = isContinuation
         self.foregroundColor = foregroundColor
         self.backgroundColor = backgroundColor
         self.attributes = attributes

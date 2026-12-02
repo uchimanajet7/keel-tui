@@ -148,7 +148,7 @@ public struct TerminalScrollbarGeometry: Equatable, Sendable {
         thumbRange = start ..< start + thumbLength
     }
 
-    private static func scale(_ value: Int, by length: Int, over total: Int) -> Int {
+    static func scale(_ value: Int, by length: Int, over total: Int) -> Int {
         guard total > 0 else { return 0 }
         let product = UInt(value).multipliedFullWidth(by: UInt(length))
         return Int(UInt(total).dividingFullWidth(product).quotient)
@@ -157,6 +157,8 @@ public struct TerminalScrollbarGeometry: Equatable, Sendable {
 
 /// Disjoint content, spacing, and scrollbar frames, with one resolved scroll state.
 public struct TerminalScrollLayout: Equatable {
+    /// The scrollbar configuration used to resolve this layout.
+    public let scrollbar: TerminalScrollbar
     /// The final frame for content measurement, drawing, and clipping.
     public let contentFrame: TerminalFrame
     /// Blank cells between content and the scrollbar, using the surface's normal background.
@@ -164,8 +166,28 @@ public struct TerminalScrollLayout: Equatable {
     public let spacingFrame: TerminalFrame
     /// The reserved scrollbar column, even if its indicator is hidden.
     public let scrollbarFrame: TerminalFrame
+    /// The portion of the whole scroll surface inside its drawing bounds, including the gutter.
+    public private(set) var visibleFrame: TerminalFrame
     /// The normalized measurements used by content, movement, and drawing.
     public internal(set) var state: TerminalScrollState
+    // Table layouts retain column offsets relative to the content origin for drawing and hits.
+    var tableColumns: [TerminalTable.ColumnRegion]? = nil
+
+    /// Restrict input and visible rows while preserving wrapping, row origins and scrollbar geometry.
+    public func clipped(to bounds: TerminalFrame) -> Self {
+        var copy = self
+        copy.visibleFrame = visibleFrame.intersection(bounds)
+        return copy
+    }
+
+    /// Original item or display-row indices visible within the clipped content area.
+    public var visibleRowRange: Range<Int> {
+        let range = state.visibleRange
+        let visible = contentFrame.intersection(visibleFrame)
+        guard !visible.isEmpty else { return range.lowerBound..<range.lowerBound }
+        let start = range.lowerBound + min(range.count, visible.line - contentFrame.line)
+        return start..<(start + min(visible.height, range.upperBound - start))
+    }
 
     var gutterFrame: TerminalFrame {
         TerminalFrame(column: spacingFrame.column, line: spacingFrame.line,
@@ -231,7 +253,7 @@ public struct TerminalScrollbar: Equatable, Sendable {
                                 width: barWidth, height: frame.height)
         let length = max(0, measure(content.width))
         return TerminalScrollLayout(
-            contentFrame: content, spacingFrame: spacing, scrollbarFrame: bar,
+            scrollbar: self, contentFrame: content, spacingFrame: spacing, scrollbarFrame: bar, visibleFrame: frame,
             state: TerminalScrollState(contentLength: length,
                                        viewportLength: content.width > 0 ? content.height : 0, offset: offset)
         )
@@ -241,7 +263,7 @@ public struct TerminalScrollbar: Equatable, Sendable {
     /// Supply the surface's normal background; selection and emphasis never fill spacing.
     /// Redraw/clear the content frame too when reusing a canvas after content or layout changes.
     public func draw(on canvas: inout TerminalCanvas, layout: TerminalScrollLayout, background: Color? = nil) {
-        let frame = layout.gutterFrame
+        let frame = layout.gutterFrame.intersection(layout.visibleFrame)
         let firstColumn = max(0, frame.column)
         let endColumn = min(canvas.size.width, frame.column + frame.width)
         let firstLine = max(0, frame.line)
@@ -284,25 +306,35 @@ public struct TerminalScrollbar: Equatable, Sendable {
 
     func cell(at row: Int, length: Int, state: TerminalScrollState,
               geometry: TerminalScrollbarGeometry) -> (glyph: Character, style: TerminalStyle) {
-        guard visibility == .whenNeeded, state.isScrollable, row >= 0, row < length else {
-            return (" ", .plain)
+        guard let part = part(at: row, length: length, state: state, geometry: geometry) else {
+            let visible = visibility == .whenNeeded && state.isScrollable && row >= 0 && row < length
+            return (" ", visible ? style.trackStyle : .plain)
         }
-        let glyph: Character
-        var cellStyle = style.trackStyle
+        let glyph = glyph(for: part)
+        return (TerminalDisplayWidth.width(of: glyph) == 1 ? glyph : " ", part == .thumb ? style.thumbStyle : style.trackStyle)
+    }
+
+    func part(at row: Int, length: Int, state: TerminalScrollState,
+              geometry: TerminalScrollbarGeometry) -> TerminalScrollTarget? {
+        guard visibility == .whenNeeded, state.isScrollable, row >= 0, row < length else { return nil }
         if length == 1 {
-            glyph = state.hasContentBefore && state.hasContentAfter ? style.both
-                : state.hasContentBefore ? style.before : style.after
-        } else if row == 0 {
-            glyph = state.hasContentBefore ? style.before : " "
-        } else if row == length - 1 {
-            glyph = state.hasContentAfter ? style.after : " "
-        } else if geometry.thumbRange.contains(row) {
-            glyph = style.thumb
-            cellStyle = style.thumbStyle
-        } else {
-            glyph = style.track
+            if state.hasContentBefore && state.hasContentAfter { return .both }
+            return state.hasContentBefore ? .before : .after
         }
-        // Invalid custom glyphs must never overwrite adjacent content cells.
-        return (TerminalDisplayWidth.width(of: glyph) == 1 ? glyph : " ", cellStyle)
+        if row == 0 { return state.hasContentBefore ? .before : nil }
+        if row == length - 1 { return state.hasContentAfter ? .after : nil }
+        if geometry.thumbRange.contains(row) { return .thumb }
+        return row < geometry.thumbRange.lowerBound ? .pageBefore : .pageAfter
+    }
+
+    func glyph(for part: TerminalScrollTarget) -> Character {
+        switch part {
+        case .before: style.before
+        case .after: style.after
+        case .both: style.both
+        case .thumb: style.thumb
+        case .pageBefore, .pageAfter: style.track
+        case .content: " "
+        }
     }
 }

@@ -42,8 +42,7 @@ public struct Text: View, PrimitiveView {
         setupEnvironmentProperties(node: node)
         node.view = self
         let control = node.control as! TextControl
-        control.text = text
-        control._attributedText = _attributedText
+        control.setText(text, attributed: _attributedText)
         control.foregroundColor = foregroundColor
         control.bold = bold
         control.italic = italic
@@ -53,8 +52,8 @@ public struct Text: View, PrimitiveView {
     }
     
     private class TextControl: Control {
-        var text: String?
-        
+        var cells: TerminalTextCells
+
         var _attributedText: Any?
         
         @available(macOS 12, *)
@@ -75,7 +74,7 @@ public struct Text: View, PrimitiveView {
             underline: Bool,
             strikethrough: Bool
         ) {
-            self.text = text
+            self.cells = TerminalTextCells(text ?? (attributedText as? AttributedString).map { String($0.characters) } ?? "")
             self._attributedText = attributedText
             self.foregroundColor = foregroundColor
             self.bold = bold
@@ -84,16 +83,21 @@ public struct Text: View, PrimitiveView {
             self.strikethrough = strikethrough
         }
         
+        func setText(_ text: String?, attributed: Any?) {
+            _attributedText = attributed
+            cells = TerminalTextCells(text ?? attributedText.map { String($0.characters) } ?? "")
+        }
+
         override func size(proposedSize: Size) -> Size {
-            return Size(width: Extended(characterCount), height: 1)
+            return Size(width: Extended(cells.width), height: 1)
         }
         
         override func cell(at position: Position) -> Cell? {
             guard position.line == 0 else { return nil }
-            guard position.column < Extended(characterCount) else { return .init(char: " ") }
+            guard let glyph = cells.glyph(at: position.column.intValue) else { return .init(char: " ") }
             if #available(macOS 12, *), let attributedText {
                 let characters = attributedText.characters
-                let i = characters.index(characters.startIndex, offsetBy: position.column.intValue)
+                let i = characters.index(characters.startIndex, offsetBy: glyph.index)
                 let char = attributedText[i ..< characters.index(after: i)]
                 let cellAttributes = CellAttributes(
                     bold: char.bold ?? bold,
@@ -103,33 +107,15 @@ public struct Text: View, PrimitiveView {
                     inverted: char.inverted ?? false
                 )
                 return Cell(
-                    char: char.characters[char.startIndex],
+                    char: glyph.character, isContinuation: glyph.continuation,
                     foregroundColor: char.foregroundColor ?? foregroundColor,
                     backgroundColor: char.backgroundColor,
                     attributes: cellAttributes
                 )
             }
-            if let text {
-                let cellAttributes = CellAttributes(
-                    bold: bold,
-                    italic: italic,
-                    underline: underline,
-                    strikethrough: strikethrough
-                )
-                return Cell(
-                    char: text[text.index(text.startIndex, offsetBy: position.column.intValue)],
-                    foregroundColor: foregroundColor,
-                    attributes: cellAttributes
-                )
-            }
-            return nil
-        }
-        
-        private var characterCount: Int {
-            if #available(macOS 12, *), let attributedText {
-                return attributedText.characters.count
-            }
-            return text?.count ?? 0
+            return Cell(char: glyph.character, isContinuation: glyph.continuation,
+                        foregroundColor: foregroundColor,
+                        attributes: CellAttributes(bold: bold, italic: italic, underline: underline, strikethrough: strikethrough))
         }
     }
 }

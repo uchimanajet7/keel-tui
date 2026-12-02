@@ -8,6 +8,13 @@ class Window: LayerDrawing {
 
     var firstResponder: Control?
 
+    func focus(_ control: Control?) {
+        guard let control, firstResponder !== control else { return }
+        firstResponder?.resignFirstResponder()
+        firstResponder = control
+        control.becomeFirstResponder()
+    }
+
     func addControl(_ control: Control) {
         control.window = self
         self.controls.append(control)

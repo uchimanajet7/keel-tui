@@ -134,6 +134,11 @@ public struct TerminalCanvas {
     public let size: TerminalSize
     private var cells: [[CanvasCell]]
 
+    /// The drawable rectangle in canvas coordinates.
+    public var bounds: TerminalFrame {
+        TerminalFrame(column: 0, line: 0, width: size.width, height: size.height)
+    }
+
     public init(size: TerminalSize) {
         self.size = size
         self.cells = Array(
@@ -149,26 +154,41 @@ public struct TerminalCanvas {
         maxWidth: Int? = nil,
         style: TerminalStyle = .plain
     ) {
-        guard line >= 0, line < size.height else { return }
-        let allowedWidth = max(0, maxWidth ?? (size.width - column))
-        guard allowedWidth > 0 else { return }
+        let row = TerminalFrame(column: column, line: line, width: maxWidth ?? (size.width - column), height: 1)
+        draw(text, in: row, style: style)
+    }
 
-        let maxColumnExclusive = min(size.width, column + allowedWidth)
-        var currentColumn = column
-
-        for character in text {
-            let characterWidth = TerminalDisplayWidth.width(of: character)
-            guard characterWidth > 0 else { continue }
-            let clampedWidth = min(characterWidth, 2)
-
-            if currentColumn + clampedWidth > maxColumnExclusive {
-                break
-            }
-            if currentColumn >= 0 && currentColumn + clampedWidth <= size.width {
-                setCell(String(character), displayWidth: clampedWidth, column: currentColumn, line: line, style: style)
-            }
-            currentColumn += clampedWidth
+    /// Draw on the first line of the row and return the cells occupied by complete characters.
+    /// A parent clip preserves the text origin. An entirely clipped or empty run returns nil.
+    @discardableResult
+    public mutating func draw(_ text: String, in row: TerminalFrame, clippedTo clip: TerminalFrame? = nil,
+                              style: TerminalStyle = .plain) -> TerminalFrame? {
+        let visible = clip.map { bounds.intersection($0) } ?? bounds
+        return Self.visibleTextFrame(text, in: row, clippedTo: visible) { character, column, width in
+            setCell(String(character), displayWidth: width, column: column, line: row.line, style: style)
         }
+    }
+
+    /// Painting and action regions both consume complete glyphs at their original columns.
+    @discardableResult
+    static func visibleTextFrame(_ text: String, in row: TerminalFrame, clippedTo clip: TerminalFrame,
+                                 visit: (Character, Int, Int) -> Void = { _, _, _ in }) -> TerminalFrame? {
+        let visible = row.intersection(clip)
+        guard !visible.isEmpty, visible.line == row.line else { return nil }
+        let end = visible.column + visible.width
+        var column = row.column
+        var first: Int?
+        for character in text {
+            let width = TerminalDisplayWidth.width(of: character)
+            guard width > 0 else { continue }
+            guard column + width <= end else { break }
+            if column >= visible.column {
+                first = first ?? column
+                visit(character, column, width)
+            }
+            column += width
+        }
+        return first.map { TerminalFrame(column: $0, line: row.line, width: column - $0, height: 1) }
     }
 
     /// Clears a region using its normal surface style, including a custom background.

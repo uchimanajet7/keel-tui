@@ -753,6 +753,10 @@ final class TerminalDashboardPrimitivesTests: XCTestCase {
 
         XCTAssertEqual(includingDisabled.map(\.label), ["Quit", "Refresh", "Move selection"])
         XCTAssertEqual(excludingDisabled.map(\.label), ["Quit", "Move selection"])
+        XCTAssertFalse(includingDisabled[1].isEnabled)
+        XCTAssertTrue(includingDisabled[1].showsWhenDisabled)
+        XCTAssertTrue(TerminalStatusBar(items: includingDisabled).text(width: 60).contains("Refresh"))
+        XCTAssertTrue(includingDisabled.allSatisfy { $0.actionID == nil })
         XCTAssertEqual(includingDisabled[0].compactLabel, "Close")
         XCTAssertEqual(includingDisabled[0].retentionPriority, 10)
         XCTAssertEqual(includingDisabled[0].shortcutStyle, shortcutStyle)

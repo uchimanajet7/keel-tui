@@ -1,3 +1,3 @@
 import KeelTUI
 
-Application(rootView: ContentView()).start()
+Application(rootView: ContentView(), mouseMode: .buttonMotion).start()

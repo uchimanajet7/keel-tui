@@ -9,10 +9,13 @@ class Renderer {
     /// position and printing a character there.
     /// This cache stores the screen content to see if printing is necessary.
     private var cache: [[Cell?]] = []
+    /// Cells where composition or clipping removed part of a wide glyph in the last paint.
+    private(set) var clippedGlyphCells: Set<TerminalPoint> = []
 
     /// The current cursor position, which might need to be updated before
     /// printing.
-    private var currentPosition: Position = .zero
+    private var currentPosition: Position?
+    private let write: (String) -> Void
 
     private var currentForegroundColor: Color? = nil
     private var currentBackgroundColor: Color? = nil
@@ -21,10 +24,10 @@ class Renderer {
 
     weak var application: Application?
 
-    init(layer: Layer) {
+    init(layer: Layer, write: @escaping (String) -> Void = { FileHandle.standardOutput.write(Data($0.utf8)) }) {
+        self.write = write
         self.layer = layer
         setCache()
-        setup()
     }
 
     /// Draw only the invalidated part of the layer.
@@ -36,6 +39,8 @@ class Renderer {
     }
 
     func setCache() {
+        currentPosition = nil
+        clippedGlyphCells.removeAll(keepingCapacity: true)
         cache = .init(repeating: .init(repeating: nil, count: layer.frame.size.width.intValue), count: layer.frame.size.height.intValue)
     }
 
@@ -43,23 +48,32 @@ class Renderer {
     func draw(rect: Rect? = nil) {
         if rect == nil { layer.invalidated = nil }
         let rect = rect ?? Rect(position: .zero, size: layer.frame.size)
-        guard rect.size.width > 0, rect.size.height > 0 else {
-            assertionFailure("Trying to draw in empty rect")
-            return
-        }
-        for line in rect.minLine.intValue ... rect.maxLine.intValue {
-            for column in rect.minColumn.intValue ... rect.maxColumn.intValue {
+        let width = layer.frame.size.width.intValue, height = layer.frame.size.height.intValue
+        let top = max(0, rect.minLine.intValue), bottom = min(height - 1, rect.maxLine.intValue)
+        // Damage to either half of a wide glyph also invalidates its neighbor.
+        let left = max(0, rect.minColumn.intValue - 1), right = min(width - 1, rect.maxColumn.intValue + 1)
+        guard top <= bottom, left <= right else { return }
+        for line in top...bottom {
+            for column in left...right {
                 let position = Position(column: Extended(column), line: Extended(line))
-                if let cell = layer.cell(at: position) {
-                    drawPixel(cell, at: Position(column: Extended(column), line: Extended(line)))
+                let point = TerminalPoint(column: column, line: line)
+                if !clippedGlyphCells.isEmpty { clippedGlyphCells.remove(point) }
+                guard let painted = layer.paintedCell(at: position) else { continue }
+                var cell = painted.cell
+                if cell.isContinuation || TerminalDisplayWidth.width(of: cell.char) == 2 {
+                    let adjacent = column + (cell.isContinuation ? -1 : 1)
+                    let neighbor = (0..<width).contains(adjacent)
+                        ? layer.paintedCell(at: Position(column: Extended(adjacent), line: position.line)) : nil
+                    if neighbor?.source != painted.source || neighbor?.cell.char != cell.char ||
+                        neighbor?.cell.isContinuation == cell.isContinuation {
+                        clippedGlyphCells.insert(point)
+                        cell.char = " "
+                        cell.isContinuation = false
+                    }
                 }
+                drawPixel(cell, at: position)
             }
         }
-    }
-
-    func stop() {
-        write(EscapeSequence.disableAlternateBuffer)
-        write(EscapeSequence.showCursor)
     }
 
     private func drawPixel(_ cell: Cell, at position: Position) {
@@ -68,6 +82,7 @@ class Renderer {
         }
         if cache[position.line.intValue][position.column.intValue] != cell {
             cache[position.line.intValue][position.column.intValue] = cell
+            guard !cell.isContinuation else { return }
             if self.currentPosition != position {
                 write(EscapeSequence.moveTo(position))
                 self.currentPosition = position
@@ -83,15 +98,8 @@ class Renderer {
             }
             self.updateAttributes(cell.attributes)
             write(String(cell.char))
-            self.currentPosition.column += 1
+            self.currentPosition?.column += Extended(TerminalDisplayWidth.width(of: cell.char))
         }
-    }
-
-    private func setup() {
-        write(EscapeSequence.enableAlternateBuffer)
-        write(EscapeSequence.clearScreen)
-        write(EscapeSequence.moveTo(currentPosition))
-        write(EscapeSequence.hideCursor)
     }
 
     private func updateAttributes(_ attributes: CellAttributes) {
@@ -120,8 +128,4 @@ class Renderer {
         currentAttributes = attributes
     }
 
-}
-
-private func write(_ str: String) {
-    str.withCString { _ = write(STDOUT_FILENO, $0, strlen($0)) }
 }

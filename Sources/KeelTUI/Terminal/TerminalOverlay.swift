@@ -26,7 +26,7 @@ public struct TerminalModalLine: Equatable {
         set {
             emptyStyle = newValue
             storedSegments = storedSegments.map {
-                TerminalStyledTextSegment($0.text, style: newValue)
+                TerminalStyledTextSegment($0.text, style: newValue, action: $0.action)
             }
         }
     }
@@ -58,13 +58,14 @@ public struct TerminalModalLine: Equatable {
 public struct TerminalModalLayout: Equatable {
     public let frame: TerminalFrame
     /// The shared layout; its state uses wrapped display rows.
-    public let scroll: TerminalScrollLayout
-    public let wrappedLines: [TerminalModalLine]
+    public internal(set) var scroll: TerminalScrollLayout
+    public var wrappedLines: [TerminalModalLine] { sourceRows.map(\.line) }
+    public let sourceRows: [TerminalWrappedLine]
     public let naturalHeight: Int
     public var contentFrame: TerminalFrame { scroll.contentFrame }
-    public var visibleLines: [TerminalModalLine] { Array(wrappedLines[visibleRange]) }
+    public var visibleLines: [TerminalModalLine] { sourceRows[visibleRange].map(\.line) }
     public var totalLineCount: Int { scroll.state.contentLength }
-    public var visibleRange: Range<Int> { scroll.state.visibleRange }
+    public var visibleRange: Range<Int> { scroll.visibleRowRange }
     public var scrollOffset: Int { scroll.state.offset }
     public var maximumScrollOffset: Int { scroll.state.maximumOffset }
 
@@ -77,8 +78,47 @@ public struct TerminalModalLayout: Equatable {
     ) {
         self.frame = frame
         self.scroll = scroll
-        self.wrappedLines = wrappedLines
+        self.sourceRows = wrappedLines.enumerated().map {
+            TerminalWrappedLine(line: $0.element, sourceLine: $0.offset, characterRange: 0..<$0.element.text.count, indentWidth: 0)
+        }
         self.naturalHeight = naturalHeight
+    }
+
+    init(frame: TerminalFrame, scroll: TerminalScrollLayout, sourceRows: [TerminalWrappedLine], naturalHeight: Int) {
+        self.frame = frame
+        self.scroll = scroll
+        self.sourceRows = sourceRows
+        self.naturalHeight = naturalHeight
+    }
+
+    public func textHit(at point: TerminalPoint) -> TerminalTextHit? {
+        scroll.textHit(at: point, rows: sourceRows)
+    }
+
+    /// Only actionable segments that survived wrapping, clipping and scrolling have regions.
+    public var actionRegions: [TerminalActionRegion] {
+        var result: [TerminalActionRegion] = []
+        forEachSegment { segment, row in
+            guard let action = segment.action,
+                  let painted = TerminalCanvas.visibleTextFrame(segment.text, in: row, clippedTo: scroll.visibleFrame) else { return }
+            result.append(TerminalActionRegion(action: action, frame: painted))
+        }
+        return result
+    }
+
+    fileprivate func forEachSegment(_ visit: (TerminalStyledTextSegment, TerminalFrame) -> Void) {
+        for index in visibleRange {
+            let line = contentFrame.line + (index - scroll.state.offset)
+            var offset = 0
+            for segment in sourceRows[index].line.segments {
+                let remaining = contentFrame.width - offset
+                guard remaining > 0 else { break }
+                let width = TerminalDisplayWidth.width(of: segment.text)
+                visit(segment, TerminalFrame(column: contentFrame.column + offset, line: line,
+                                             width: min(remaining, width), height: 1))
+                offset += width
+            }
+        }
     }
 }
 
@@ -199,11 +239,11 @@ public struct TerminalModal: Equatable {
     public func layout(in area: TerminalFrame) -> TerminalModalLayout {
         guard !area.isEmpty else {
             let emptyFrame = TerminalFrame(column: area.column, line: area.line, width: 0, height: 0)
-            let wrappedLines = TerminalTextLayout.wrap(styledLines, width: 0)
+            let wrappedLines = TerminalTextLayout.wrapWithSource(styledLines, width: 0)
             return TerminalModalLayout(
                 frame: emptyFrame,
                 scroll: scrollbar.layout(in: emptyFrame, contentLength: wrappedLines.count, offset: scrollOffset),
-                wrappedLines: wrappedLines,
+                sourceRows: wrappedLines,
                 naturalHeight: 0
             )
         }
@@ -234,9 +274,9 @@ public struct TerminalModal: Equatable {
             let measuringBody = TerminalFrame(column: 0, line: 0, width: width, height: area.height)
                 .contentFrame(titlePlacement: style.titlePlacement)
                 .insetBy(columns: horizontalPadding, lines: verticalPadding)
-            var wrappedLines: [TerminalModalLine] = []
+            var wrappedLines: [TerminalWrappedLine] = []
             _ = scrollbar.layout(in: measuringBody, reservingGutter: reservingGutter) { contentWidth in
-                wrappedLines = TerminalTextLayout.wrap(styledLines, width: contentWidth)
+                wrappedLines = TerminalTextLayout.wrapWithSource(styledLines, width: contentWidth)
                 return wrappedLines.count
             }
             let naturalHeight = max(3, wrappedLines.count + verticalPadding * 2 + 2 + titleContentRows)
@@ -253,7 +293,7 @@ public struct TerminalModal: Equatable {
                 scroll: scrollbar.layout(in: body, offset: scrollOffset, reservingGutter: reservingGutter) { _ in
                     wrappedLines.count
                 },
-                wrappedLines: wrappedLines, naturalHeight: naturalHeight
+                sourceRows: wrappedLines, naturalHeight: naturalHeight
             )
         }
         let first = resolve(reservingGutter: scrollbar.gutter == .stable)
@@ -279,9 +319,15 @@ public struct TerminalModal: Equatable {
 
     /// Draws within the caller's area; `background` also fills padding and content spacing.
     public func draw(on canvas: inout TerminalCanvas, in area: TerminalFrame, background: Color? = nil) {
-        let layout = layout(in: area)
+        _ = drawWithLayout(on: &canvas, in: area, background: background)
+    }
+
+    /// Draw once and retain the exact visible rows, scroll geometry and action regions for input.
+    public func drawWithLayout(on canvas: inout TerminalCanvas, in area: TerminalFrame, background: Color? = nil) -> TerminalModalLayout {
+        var layout = layout(in: area)
+        layout.scroll = layout.scroll.clipped(to: canvas.bounds)
         let modalFrame = layout.frame
-        guard modalFrame.width >= 2, modalFrame.height >= 2 else { return }
+        guard modalFrame.width >= 2, modalFrame.height >= 2 else { return layout }
 
         let clearFrame = clearsRowsAcrossArea
             ? TerminalFrame(column: area.column, line: modalFrame.line, width: area.width, height: modalFrame.height)
@@ -290,36 +336,9 @@ public struct TerminalModal: Equatable {
         canvas.drawBox(frame: modalFrame, title: title, focused: focused, style: style)
         scrollbar.draw(on: &canvas, layout: layout.scroll, background: background)
 
-        let contentFrame = layout.contentFrame
-        guard contentFrame.width > 0, contentFrame.height > 0 else { return }
-
-        for (offset, line) in layout.visibleLines.enumerated() {
-            draw(line, on: &canvas, column: contentFrame.column, line: contentFrame.line + offset,
-                 maxWidth: contentFrame.width, background: background)
+        layout.forEachSegment { segment, row in
+            canvas.draw(segment.text, in: row, style: segment.style.background(segment.style.background ?? background))
         }
-    }
-
-    private func draw(
-        _ line: TerminalModalLine,
-        on canvas: inout TerminalCanvas,
-        column: Int,
-        line row: Int,
-        maxWidth: Int,
-        background: Color?
-    ) {
-        var currentColumn = column
-        let maximumColumn = column + max(0, maxWidth)
-        for segment in line.segments {
-            let remainingWidth = maximumColumn - currentColumn
-            guard remainingWidth > 0 else { break }
-            canvas.draw(
-                segment.text,
-                column: currentColumn,
-                line: row,
-                maxWidth: remainingWidth,
-                style: segment.style.background(segment.style.background ?? background)
-            )
-            currentColumn += TerminalDisplayWidth.width(of: segment.text)
-        }
+        return layout
     }
 }

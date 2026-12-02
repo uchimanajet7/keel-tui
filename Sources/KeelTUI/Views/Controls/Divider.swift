@@ -2,7 +2,7 @@ import Foundation
 
 public extension View {
   /// Define a style for `Divider` component
-  /// - Parameter style: choose a style between `.default`, `.doubled`, `.heavy`
+  /// - Parameter style: choose a style between `.default`, `.double`, `.heavy`
   /// - Returns: Divider styled
     func style(_ style: DividerStyle = .default) -> some View {
         environment(\.dividerStyle, style)
@@ -88,7 +88,7 @@ public struct DividerStyle: Equatable {
 }
 
 /// Divide a content using a vertical or horizontal line.
-/// The orientation, will be defined by the parent, if `HStack` a horizontal line will be used, otherwise a vertical line.
+/// In an `HStack` the divider is vertical (│). In a `VStack` it is horizontal (─).
 public struct Divider: View, PrimitiveView {
     @Environment(\.stackOrientation) private var stackOrientation
     @Environment(\.foregroundColor) private var foregroundColor: Color

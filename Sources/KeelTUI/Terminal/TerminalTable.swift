@@ -88,7 +88,9 @@ public struct TerminalTable: Equatable, Sendable {
         let height = max(0, frame.height - 1)
         let body = TerminalFrame(column: frame.column, line: frame.line + min(1, frame.height),
                                  width: columns.isEmpty ? 0 : frame.width, height: min(height, max(0, maxRows ?? height)))
-        return scrollbar.layout(in: body, contentLength: rows.count, offset: rowOffset)
+        var layout = scrollbar.layout(in: body, contentLength: rows.count, offset: rowOffset)
+        layout.tableColumns = columnLayout(width: layout.contentFrame.width)
+        return layout
     }
 
     /// Draws the fixed header and normalized body, returning the state for subsequent movement.
@@ -101,21 +103,22 @@ public struct TerminalTable: Equatable, Sendable {
         maxRows: Int? = nil,
         background: Color? = nil
     ) -> TerminalScrollLayout {
-        let layout = layout(in: frame, rowOffset: rowOffset, maxRows: maxRows)
-        guard !frame.isEmpty, !columns.isEmpty else { return layout }
+        let layout = layout(in: frame, rowOffset: rowOffset, maxRows: maxRows).clipped(to: canvas.bounds)
+        guard !frame.isEmpty, !columns.isEmpty, let regions = layout.tableColumns else { return layout }
 
         canvas.clear(frame: frame, style: TerminalStyle(background: background))
         let content = TerminalFrame(column: frame.column, line: frame.line,
                                     width: layout.contentFrame.width, height: frame.height)
-        drawHeader(on: &canvas, frame: content, background: background)
+        drawHeader(on: &canvas, frame: content, regions: regions, background: background)
 
-        for (visibleOffset, rowIndex) in layout.state.visibleRange.enumerated() {
+        for rowIndex in layout.visibleRowRange {
             drawRow(
                 rows[rowIndex],
                 rowIndex: rowIndex,
                 on: &canvas,
                 frame: content,
-                line: frame.line + 1 + visibleOffset,
+                regions: regions,
+                line: layout.contentFrame.line + (rowIndex - layout.state.offset),
                 background: background
             )
         }
@@ -123,7 +126,46 @@ public struct TerminalTable: Equatable, Sendable {
         return layout
     }
 
-    private func drawHeader(on canvas: inout TerminalCanvas, frame: TerminalFrame, background: Color?) {
+    /// Column frames indexed by their original column. Fully clipped columns have empty frames.
+    /// Hidden rows, the gutter, spacing and header have no cell targets.
+    public func cellFrames(forRow index: Int, in layout: TerminalScrollLayout) -> [TerminalFrame] {
+        guard let row = layout.frame(forVisibleIndex: index) else { return [] }
+        let regions = layout.tableColumns ?? columnLayout(width: layout.contentFrame.width)
+        return regions.map {
+            TerminalFrame(column: layout.contentFrame.column + $0.cell.lowerBound, line: row.line,
+                          width: $0.cell.count, height: 1).intersection(row)
+        }
+    }
+
+    /// Original record and column indices for a painted data cell.
+    public func cell(at point: TerminalPoint, in layout: TerminalScrollLayout) -> (row: Int, column: Int)? {
+        guard let row = layout.visibleIndex(at: point),
+              let column = cellFrames(forRow: row, in: layout).firstIndex(where: { $0.contains(point) }) else { return nil }
+        return (row, column)
+    }
+
+    struct ColumnRegion: Equatable {
+        let cell: Range<Int>
+        let spacing: Range<Int>
+    }
+
+    private func columnLayout(width: Int) -> [ColumnRegion] {
+        var offset = 0
+        func take(_ requested: Int) -> Range<Int> {
+            let start = offset
+            offset += min(width - start, max(0, requested))
+            return start..<offset
+        }
+        _ = take(selectionGutterWidth)
+        var result: [ColumnRegion] = []
+        for (i, column) in columns.enumerated() {
+            let cell = take(column.width)
+            result.append(ColumnRegion(cell: cell, spacing: take(i + 1 < columns.count ? columnSpacing : 0)))
+        }
+        return result
+    }
+
+    private func drawHeader(on canvas: inout TerminalCanvas, frame: TerminalFrame, regions: [ColumnRegion], background: Color?) {
         drawCells(
             columns.map { column in
                 TerminalTableCell(column.header, style: headerStyle)
@@ -131,6 +173,7 @@ public struct TerminalTable: Equatable, Sendable {
             rowStyle: headerStyle,
             on: &canvas,
             frame: frame,
+            regions: regions,
             line: frame.line,
             gutterText: "",
             background: background
@@ -142,6 +185,7 @@ public struct TerminalTable: Equatable, Sendable {
         rowIndex: Int,
         on canvas: inout TerminalCanvas,
         frame: TerminalFrame,
+        regions: [ColumnRegion],
         line: Int,
         background: Color?
     ) {
@@ -152,6 +196,7 @@ public struct TerminalTable: Equatable, Sendable {
             rowStyle: rowStyle,
             on: &canvas,
             frame: frame,
+            regions: regions,
             line: line,
             gutterText: isSelected ? selectionMarker : "",
             background: background
@@ -163,6 +208,7 @@ public struct TerminalTable: Equatable, Sendable {
         rowStyle: TerminalStyle,
         on canvas: inout TerminalCanvas,
         frame: TerminalFrame,
+        regions: [ColumnRegion],
         line: Int,
         gutterText: String,
         background: Color?
@@ -170,7 +216,6 @@ public struct TerminalTable: Equatable, Sendable {
         guard line >= frame.line, line <= frame.maxLine else { return }
 
         let rowStyle = rowStyle.background(rowStyle.background ?? background)
-        var column = frame.column
         if selectionGutterWidth > 0 {
             let gutter = fit(
                 gutterText,
@@ -178,40 +223,19 @@ public struct TerminalTable: Equatable, Sendable {
                 alignment: .leading,
                 overflow: .truncateEnd
             )
-            canvas.draw(gutter, column: column, line: line, maxWidth: min(selectionGutterWidth, frame.width), style: rowStyle)
-            column += selectionGutterWidth
+            canvas.draw(gutter, column: frame.column, line: line, maxWidth: min(selectionGutterWidth, frame.width), style: rowStyle)
         }
 
-        for (index, tableColumn) in columns.enumerated() {
-            guard column < frame.column + frame.width else { break }
+        for (index, region) in regions.enumerated() where !region.cell.isEmpty || !region.spacing.isEmpty {
+            let column = columns[index]
             let cell = index < cells.count ? cells[index] : TerminalTableCell("")
-            let text = fit(
-                cell.text,
-                width: tableColumn.width,
-                alignment: tableColumn.alignment,
-                overflow: tableColumn.overflow
-            )
-            let remainingWidth = max(0, frame.column + frame.width - column)
+            let text = fit(cell.text, width: column.width, alignment: column.alignment, overflow: column.overflow)
             let cellStyle = cell.style ?? rowStyle
-            canvas.draw(
-                text,
-                column: column,
-                line: line,
-                maxWidth: min(tableColumn.width, remainingWidth),
-                style: cellStyle.background(cellStyle.background ?? background)
-            )
-            column += tableColumn.width
-
-            if index < columns.count - 1 {
-                let remainingSpacingWidth = max(0, frame.column + frame.width - column)
-                canvas.draw(
-                    String(repeating: " ", count: columnSpacing),
-                    column: column,
-                    line: line,
-                    maxWidth: min(columnSpacing, remainingSpacingWidth),
-                    style: rowStyle
-                )
-                column += columnSpacing
+            canvas.draw(text, column: frame.column + region.cell.lowerBound, line: line, maxWidth: region.cell.count,
+                        style: cellStyle.background(cellStyle.background ?? background))
+            if !region.spacing.isEmpty {
+                canvas.draw(String(repeating: " ", count: region.spacing.count), column: frame.column + region.spacing.lowerBound,
+                            line: line, maxWidth: region.spacing.count, style: rowStyle)
             }
         }
     }

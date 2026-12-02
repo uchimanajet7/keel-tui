@@ -9,6 +9,7 @@ let package = Package(
     targets: [
         .executableTarget(name: "Scrolling", dependencies: [
             .product(name: "KeelTUI", package: "keel-tui")
-        ])
+        ]),
+        .testTarget(name: "ScrollingTests", dependencies: ["Scrolling"])
     ]
 )

@@ -1,19 +1,41 @@
 import KeelTUI
 
 struct ContentView: View {
-    @State var counter = 1
+    @State private var count = 1
+    @State private var movement: TerminalScrollMovement?
 
     var body: some View {
-        VStack {
-            Button("Add number") { counter += 1 }
-            if counter > 1 {
-                Button("Remove number") { counter -= 1 }
+        GeometryReader { size in
+            VStack(spacing: size.height < 10 ? 0 : 1) {
+                Text("Numbers").bold()
+                if size.width >= 40 { HStack { actions(narrow: false) } }
+                else { VStack { actions(narrow: size.width < 27) } }
+                ScrollView(scrollRequest: $movement) {
+                    ForEach(1 ... count, id: \.self) { Text("Number \($0)") }
+                }
+                .border()
+                Text("Ctrl+D to quit")
             }
-            ForEach(1 ... counter, id: \.self) { i in
-                Text("Number \(i)")
-            }
-            .border()
+            .padding(.horizontal, size.width >= 22 ? 1 : 0)
         }
-        .padding()
+    }
+
+    @ViewBuilder private func actions(narrow: Bool) -> some View {
+        Button("[Add number]") { changeCount(by: 1) }
+        if count > 1 {
+            Button("[Remove last number]") { changeCount(by: -1) }
+        } else if narrow {
+            VStack {
+                Text("Remove last").italic()
+                Text("(unavailable)").italic()
+            }
+        } else {
+            Text("Remove last (unavailable)").italic()
+        }
+    }
+
+    private func changeCount(by delta: Int) {
+        count += delta
+        movement = .end
     }
 }

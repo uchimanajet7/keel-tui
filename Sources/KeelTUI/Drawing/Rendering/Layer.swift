@@ -2,6 +2,12 @@ import Foundation
 
 @MainActor
 class Layer {
+    /// Both cells of a wide glyph must belong to the same content layer.
+    struct PaintedCell {
+        var cell: Cell
+        let source: ObjectIdentifier
+    }
+
     private(set) var children: [Layer] = []
     private(set) var parent: Layer?
 
@@ -23,11 +29,13 @@ class Layer {
     func addLayer(_ layer: Layer, at index: Int) {
         self.children.insert(layer, at: index)
         layer.parent = self
+        invalidate(rect: layer.frame)
     }
 
     func removeLayer(at index: Int) {
-        children[index].parent = nil
-        self.children.remove(at: index)
+        let removed = children.remove(at: index)
+        removed.parent = nil
+        invalidate(rect: removed.frame)
     }
 
     func invalidate() {
@@ -51,18 +59,20 @@ class Layer {
     }
 
     func cell(at position: Position) -> Cell? {
-        var char: Cell? = nil
+        paintedCell(at: position)?.cell
+    }
+
+    func paintedCell(at position: Position) -> PaintedCell? {
+        var painted: PaintedCell?
 
         // Draw children
         for child in children.reversed() {
             guard child.frame.contains(position) else { continue }
             let position = position - child.frame.position
-            if let cell = child.cell(at: position) {
-                if char == nil {
-                    char = cell
-                }
-                if let color = cell.backgroundColor {
-                    char?.backgroundColor = color
+            if let childCell = child.paintedCell(at: position) {
+                if painted == nil { painted = childCell }
+                if let color = childCell.cell.backgroundColor {
+                    painted?.cell.backgroundColor = color
                     break
                 }
             }
@@ -70,15 +80,14 @@ class Layer {
 
         // Draw layer content as background
         if let cell = content?.cell(at: position) {
-            if char == nil {
-                char = cell
-            }
-            if char?.backgroundColor == nil, let backgroundColor = cell.backgroundColor {
-                char?.backgroundColor = backgroundColor
+            if painted == nil {
+                painted = PaintedCell(cell: cell, source: ObjectIdentifier(self))
+            } else if painted?.cell.backgroundColor == nil {
+                painted?.cell.backgroundColor = cell.backgroundColor
             }
         }
 
-        return char
+        return painted
     }
 
 }

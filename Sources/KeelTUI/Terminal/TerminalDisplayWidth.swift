@@ -34,13 +34,19 @@ public enum TerminalDisplayWidth {
     public static func width(of character: Character) -> Int {
         var hasVisibleScalar = false
         var hasWideScalar = false
+        var previous: Unicode.Scalar?
 
-        for scalar in String(character).unicodeScalars {
+        for scalar in character.unicodeScalars {
+            defer { previous = scalar }
+            // Emoji presentation selectors and keycaps change the width of their base.
+            if scalar.value == 0xFE0F, previous?.properties.isEmoji == true { return 2 }
+            if scalar.value == 0x20E3, let base = character.unicodeScalars.first,
+               base == "#" || base == "*" || (0x30...0x39).contains(base.value) { return 2 }
             if isZeroWidth(scalar.value) {
                 continue
             }
             hasVisibleScalar = true
-            if isWide(scalar.value) {
+            if isWide(scalar.value) || scalar.properties.isEmojiPresentation {
                 hasWideScalar = true
             }
         }

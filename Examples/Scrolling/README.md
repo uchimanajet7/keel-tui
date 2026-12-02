@@ -7,10 +7,13 @@ the other examples:
 swift run
 ```
 
-The example starts with long wrapped text on the left and long selectable list
-rows on the right, including Japanese text and a combining character. Press `2`
-for a table with a fixed header on the left and a wrapped modal on the right;
-press `1` to return. `Tab` selects the input pane in either display.
+The left pane opens on the harbor walk. The list on the right visits 60 different stops across 12 walks, from Ferry landing to Lighthouse steps. The quay sign spells **Café** with an acute accent on the final **é**. The sample stores that letter as `e` followed by a combining acute accent. Farther along the canal, 桜橋 is labeled Cherry Bridge.
+
+![Harbor walking notes beside the list of stops, with Ferry landing marked across the row and Copy text in the footer](screenshot.png)
+
+Click anywhere on a list row to select that stop. The `›` and the full-width band show the selected item. To **copy part of the text**, click **Copy text** or press `c`, drag over the letters you want, and press **Cmd+C**. The terminal highlights your range. Press **Esc** to resume browsing at the same position. This also works in the table, the routes modal, and Help.
+
+Press `2` for a table of stops by walk and a modal with each route in walking order. Press `1` to return. `Tab` selects the input pane. Click a colored footer action or its shortcut. Help (`?`) lists the mouse and keyboard controls.
 
 All four components share `TerminalScrollbar(gutter: .stable, contentSpacing: 1)`.
 Press `s` to switch between spacing **1** and **0** without editing source. The
@@ -24,8 +27,15 @@ spacing; it remains bounded by its pane area.
 | Input | Expected result |
 | --- | --- |
 | Before any input | Both overflowing panes show a scrollbar and a down arrow, including the unfocused list. Complete sentences do not hide the presence of more content. |
-| 1 / 2 | Show Text/List or Table/Modal. Positions and selections are retained. |
-| s | Compare content spacing 0/1 in both panes. The gap stays blank, without selection inversion or old text. |
+| Click text or modal content | Focus that pane. The focus label and pane border identify where keys go next. |
+| Click Help or press ? | Open the help screen. Its wheel and scrollbar browse help. Click Close help or press Esc to return with the previous focus and selection. |
+| 1 / 2 or the matching footer button | Show Text/List or Table/Modal. Positions and selections are retained. |
+| s or Toggle spacing | Compare content spacing 0/1 in both panes. The gap stays blank, without selection inversion or old text. |
+| Wheel over either body | Each vertical wheel report moves that viewport by one row within its limits. During a fast gesture the screen shows the latest position, including a change of direction. Keyboard focus and the selected record stay in place. |
+| Click an arrow or the track | Move one row or one viewport in the indicated direction. The spacing column stays inactive. |
+| Drag a thumb | Move that viewport while holding the original grab point, including outside the bar. Release to end the drag. |
+| Click a list row or table cell | Select that item and focus its pane. The fixed table header and gaps have no item action. |
+| Copy text or c | Pause mouse reporting. The row band disappears and the terminal can select a range of letters. Cmd+C copies the range. Esc restores the previous view, focus and selected item. |
 | Tab | Switch the input pane. Scrollbars remain visible in both panes. |
 | Up/Down or j/k | Move text/modal by a display row; move list/table selection and reveal that item. |
 | Page Up/Page Down | Move by the current body height. On the list/table this moves selection; the table header is excluded. |
@@ -33,20 +43,20 @@ spacing; it remains bounded by its pane area.
 | u/d | Browse one page without moving list/table selection. |
 | g/G | Browse to the start/end without moving list/table selection. |
 | Resize the terminal | Rewrap text at the final content width, clamp offsets, and use the new viewport height for the next page movement. |
-| q, Ctrl-C, Ctrl-D | Quit and restore the terminal. |
+| Quit, q, Ctrl-C, Ctrl-D | Return to the shell. The normal screen returns first. KeelTUI keeps input echo off for up to 150 ms to discard wheel input still in transit. Input arriving after that interval can reach the next shell command. |
 
 At the beginning only the down arrow is present; at the end only the up arrow is
 present. In the middle both are present. The thumb indicates position and visible
 proportion. Resize large enough to fit all items: the bar disappears while its
 column and selected spacing remain reserved. The table header stays fixed and
-aligned with its body. Resize down to very small dimensions: spacing shrinks first,
+aligned with its body. At 40 columns, Copy text sits above the footer so both view buttons, Help, and Quit still fit. Resize down to very small dimensions: spacing shrinks first,
 drawing stays inside each pane, and empty content frames show no invented rows.
 
-A short comparison: run `swift run`, press `s` twice, then `Tab` and `End` to see a
-long selected list row at the bottom. Press `2`, `Tab` to select the table, and
+Run `swift run`, press `s` twice, then `Tab` and `End` to select Lighthouse steps
+at the bottom. Press `2`, `Tab` to select the table, and
 `End`, `s` to compare its selected row and fixed header. Press `Tab`, `Home`, then
 `Page Down` to scroll the modal; use `s` again to compare wrapping. Press `q` to exit.
 
-Automated range, geometry, snapshot, and declarative-control checks run with
-`swift test` from the repository root. These do not constitute visual inspection in
-a terminal emulator; use the checks above for that separate verification.
+From the repository root, `swift test --package-path Examples/Scrolling` checks
+wheel bursts, direction changes, clicks immediately after scrolling, and switching between browsing and terminal text selection.
+`swift test` runs the library's range, geometry, snapshot and terminal input checks.

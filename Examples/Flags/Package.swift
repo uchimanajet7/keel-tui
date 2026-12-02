@@ -15,6 +15,7 @@ let package = Package(
             name: "Flags",
             dependencies: [
                 .product(name: "KeelTUI", package: "keel-tui")
-            ])
+            ]),
+        .testTarget(name: "FlagsTests", dependencies: ["Flags"])
     ]
 )

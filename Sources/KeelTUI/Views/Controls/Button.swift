@@ -1,17 +1,33 @@
 import Foundation
 
+/// How a button marks keyboard focus within its visible label.
+public enum ButtonFocusStyle {
+    /// Reverse the terminal's foreground and background for the focused label.
+    case inverted
+    /// Underline the label while retaining its original colors.
+    case underline
+}
+
 public struct Button<Label: View>: View, PrimitiveView {
     let label: VStack<Label>
+    let focusStyle: ButtonFocusStyle
     let hover: () -> Void
     let action: () -> Void
 
     public init(action: @escaping () -> Void, hover: @escaping () -> Void = {}, @ViewBuilder label: () -> Label) {
+        self.init(focusStyle: .inverted, action: action, hover: hover, label: label)
+    }
+
+    public init(focusStyle: ButtonFocusStyle, action: @escaping () -> Void, hover: @escaping () -> Void = {},
+                @ViewBuilder label: () -> Label) {
+        self.focusStyle = focusStyle
         self.label = VStack(content: label())
         self.action = action
         self.hover = hover
     }
 
     public init(_ text: String, hover: @escaping () -> Void = {}, action: @escaping () -> Void) where Label == Text {
+        self.focusStyle = .inverted
         self.label = VStack(content: Text(text))
         self.action = action
         self.hover = hover
@@ -24,11 +40,16 @@ public struct Button<Label: View>: View, PrimitiveView {
         let control = ButtonControl(action: action, hover: hover)
         control.label = node.children[0].control(at: 0)
         control.addSubview(control.label, at: 0)
+        control.buttonLayer?.focusStyle = focusStyle
         node.control = control
     }
 
     func updateNode(_ node: Node) {
         node.view = self
+        let control = node.control as! ButtonControl
+        control.buttonLayer?.focusStyle = focusStyle
+        control.action = action
+        control.hover = hover
         node.children[0].update(using: label.view)
     }
 
@@ -58,6 +79,16 @@ public struct Button<Label: View>: View, PrimitiveView {
             }
         }
 
+        override func addPointerRegions(to layout: inout ControlPointerLayout, frame: TerminalFrame, clip: TerminalFrame) {
+            layout.addButton(self, in: clip)
+        }
+
+        override func handlePointer(_ gesture: TerminalPointerGesture<ControlPointerTarget>, at point: TerminalPoint, origin: TerminalPoint) {
+            if case .release(_, inside: true) = gesture {
+                action()
+            }
+        }
+
         override var selectable: Bool { true }
 
         override func becomeFirstResponder() {
@@ -81,14 +112,21 @@ public struct Button<Label: View>: View, PrimitiveView {
     }
 
     private class ButtonLayer: Layer {
+        var focusStyle: ButtonFocusStyle = .inverted {
+            didSet { if oldValue != focusStyle { invalidate() } }
+        }
         var highlighted = false
 
-        override func cell(at position: Position) -> Cell? {
-            var cell = super.cell(at: position)
+        override func paintedCell(at position: Position) -> PaintedCell? {
+            var painted = super.paintedCell(at: position)
             if highlighted {
-                cell?.attributes.inverted.toggle()
+                switch focusStyle {
+                case .inverted: painted?.cell.attributes.inverted.toggle()
+                case .underline:
+                    if painted?.cell.char != " " { painted?.cell.attributes.underline = true }
+                }
             }
-            return cell
+            return painted
         }
     }
 }

@@ -106,6 +106,25 @@ final class Node {
 
     // MARK: - Container data source
 
+    func moveNode(_ child: Node, to index: Int) {
+        let from = child.index
+        guard from != index else { return }
+        let oldOffset = child.offset
+        children.remove(at: from)
+        children.insert(child, at: index)
+        for i in min(from, index)...max(from, index) { children[i].index = i }
+        if built { moveControls(from: oldOffset, count: child.size, to: child.offset) }
+    }
+
+    private func moveControls(from: Int, count: Int, to: Int) {
+        guard from != to, count > 0 else { return }
+        if !(view is OptionalView), view is LayoutRootView {
+            control?.moveSubviews(from: from, count: count, to: to)
+        } else {
+            parent?.moveControls(from: offset + from, count: count, to: offset + to)
+        }
+    }
+
     func control(at offset: Int) -> Control {
         build()
         if offset == 0, let control = self.control { return control }

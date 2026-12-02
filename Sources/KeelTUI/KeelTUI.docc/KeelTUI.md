@@ -4,13 +4,12 @@ A general-purpose terminal user interface toolkit for Swift applications on macO
 
 ## Documentation
 
-See <doc:Scrolling> for usage and migration notes.
-The repository's [Scrolling example](https://github.com/uchimanajet7/keel-tui/tree/main/Examples/Scrolling)
-provides an interactive comparison of spacing 0 and 1 in text, lists, tables, and modals.
+See <doc:MouseInput> for standard controls and custom input loops, and <doc:Scrolling> for scrolling and migration notes.
+Run `swift run --package-path Examples/Scrolling` from the same checkout to browse walking notes, select a stop, compare spacing 0 and 1, and use **Copy text** to select letters with the terminal.
 
 ## Getting started
 
-KeelTUI uses Swift tools version 6.3 and targets macOS 26 or later. Add KeelTUI to an executable Swift package with the following `Package.swift`:
+KeelTUI uses Swift tools version 6.3 and targets macOS 26 or later. Place a new `MyTerminalApp` directory beside a copy of the `keel-tui` repository at the same revision as this guide. Save the following as `MyTerminalApp/Package.swift`. The relative path builds the same KeelTUI source as the examples.
 
 ```swift
 // swift-tools-version: 6.3
@@ -23,10 +22,7 @@ let package = Package(
     .macOS(.v26)
   ],
   dependencies: [
-    .package(
-      url: "https://github.com/uchimanajet7/keel-tui",
-      from: "0.4.0"
-    )
+    .package(path: "../keel-tui")
   ],
   targets: [
     .executableTarget(
@@ -39,14 +35,17 @@ let package = Package(
 )
 ```
 
-Import KeelTUI and compose terminal interfaces with the supported views, modifiers, and terminal primitives.
+Create `MyTerminalApp/Sources/MyTerminalApp/main.swift` and put the following view in it.
 
 ```swift
 import KeelTUI
 
 struct MyTerminalView: View {
   var body: some View {
-    Text("Hello, world!")
+    VStack {
+      Text("Hello, world!")
+      Text("Ctrl+D to quit")
+    }
   }
 }
 ```
@@ -65,6 +64,10 @@ To run the app, open a terminal emulator such as macOS's Terminal app, change to
 ```bash
 swift run
 ```
+
+The running starter displays `Hello, world!` and `Ctrl+D to quit`. For mouse examples using the local source, run `swift run --package-path Examples/Flags` from the repository root. The [mouse guide](<doc:MouseInput>) includes a complete editor you can use as `main.swift` in a package that depends on this checkout.
+
+For a versioned SwiftPM dependency, choose a tag that provides the APIs your application uses. The Hello program built with release `0.4.0`, which predates mouse support, crashed on launch with Swift 6.4.2 on macOS 27.2.1. [KeelTUI releases](https://github.com/uchimanajet7/keel-tui/releases)
 
 ## Terminal presentation primitives
 
@@ -89,9 +92,11 @@ surface background while drawing the bar. Measurement, clipping, and drawing use
 the same final content frame. The scrolling guide explains reservation rules,
 spacing reduction in narrow frames, and low-level and declarative examples.
 
-`TerminalKeyBindingPresentation` is a display-only descriptor shared by status and grouped-help adapters. Both adapters require an explicit disabled-binding visibility policy.
+`TerminalKeyBindingPresentation` carries presentation and optional action identity shared by status and grouped-help adapters. Both adapters require an explicit disabled-binding visibility policy.
 
 ```swift
+import KeelTUI
+
 let bindings = [
   TerminalKeyBindingPresentation(
     id: "help",
@@ -100,7 +105,8 @@ let bindings = [
     compactDescription: "Help",
     groupID: "general",
     groupTitle: "General",
-    retentionPriority: 50
+    retentionPriority: 50,
+    isActionable: true
   )
 ]
 
@@ -117,7 +123,17 @@ let help = TerminalModal(
   preferredWidth: 44,
   maximumHeight: 18
 )
+
+print(status.text(width: 40))
+print(status.text(width: 9))
+let frame = TerminalFrame(column: 0, line: 0, width: 40, height: 6)
+var canvas = TerminalCanvas(size: TerminalSize(width: 40, height: 6))
+let layout = help.drawWithLayout(on: &canvas, in: frame)
+print(canvas.snapshot().text)
+print(layout.actionRegions.map(\.action.id))
 ```
+
+This layout example prints `? Show help` at 40 columns and `? Help` at 9, followed by the Help drawing and its visible action IDs. For live interaction, run `swift run --package-path Examples/Scrolling` from the checkout. Its Help shortcut and clickable footer open the same screen. `Esc` or Close help restores the previous pane and selection.
 
 ## Topics
 
@@ -175,6 +191,7 @@ let help = TerminalModal(
 - ``ScrollView``
 - ``Button``
 - ``TextField``
+- ``ButtonFocusStyle``
 - ``EnvironmentValues/placeholderColor``
 
 ### View lifecycle
@@ -194,6 +211,33 @@ let help = TerminalModal(
 ### Debugging
 
 - ``log(_:terminator:)``
+
+### Mouse and keyboard input
+
+- <doc:MouseInput>
+- ``TerminalMouseMode``
+- ``TerminalInputDecoder``
+- ``TerminalInputEvent``
+- ``TerminalPointerDecoder``
+- ``TerminalPointerInput``
+- ``TerminalPointerEvent``
+- ``TerminalPoint``
+- ``TerminalMouseButton``
+- ``TerminalMouseModifiers``
+- ``TerminalWheelDirection``
+- ``TerminalHitMap``
+- ``TerminalPointerInteraction``
+- ``TerminalPointerGesture``
+- ``TerminalScrollTarget``
+- ``TerminalScrollbarDrag``
+- ``TerminalTextCells``
+- ``TerminalWrappedLine``
+- ``TerminalTextHit``
+- ``TerminalBindingAction``
+- ``TerminalActionRegion``
+- ``TerminalKey``
+- ``TerminalKeyDecoder``
+- ``TerminalLifecycle``
 
 ### Terminal primitives
 
