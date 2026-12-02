@@ -30,6 +30,19 @@ class Control: LayerDrawing {
         }
     }
 
+    /// Reorder existing controls and their painted layers without transferring keyboard focus.
+    func moveSubviews(from first: Int, count: Int, to destination: Int) {
+        let range = first..<(first + count)
+        let moving = Array(children[range])
+        children.removeSubrange(range)
+        children.insert(contentsOf: moving, at: destination)
+        for index in range.reversed() { layer.removeLayer(at: index) }
+        for (offset, child) in moving.enumerated() { layer.addLayer(child.layer, at: destination + offset) }
+        for index in min(first, destination)..<(max(first, destination) + count) {
+            children[index].index = index
+        }
+    }
+
     func removeSubview(at index: Int) {
         if children[index].isFirstResponder || root.window?.firstResponder?.isDescendant(of: children[index]) == true {
             root.window?.firstResponder?.resignFirstResponder()
@@ -89,6 +102,14 @@ class Control: LayerDrawing {
             subview.handleEvent(char)
         }
     }
+
+    func handlePaste(_ text: String) {}
+
+    func cancelPointer() {}
+
+    func addPointerRegions(to layout: inout ControlPointerLayout, frame: TerminalFrame, clip: TerminalFrame) {}
+
+    func handlePointer(_ gesture: TerminalPointerGesture<ControlPointerTarget>, at point: TerminalPoint, origin: TerminalPoint) {}
 
     func becomeFirstResponder() {
         scroll(to: .zero)

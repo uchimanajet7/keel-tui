@@ -7,12 +7,23 @@ import Foundation
 public struct ScrollView<Content: View>: View, PrimitiveView {
     let content: VStack<Content>
     let scrollbar: TerminalScrollbar
+    private let scrollRequest: Binding<TerminalScrollMovement?>?
 
     /// Creates a viewport with configurable visibility, gutter reservation, and content spacing.
     /// Spacing uses the view's normal background and defaults to zero.
     public init(scrollbar: TerminalScrollbar = TerminalScrollbar(), @ViewBuilder _ content: () -> Content) {
         self.content = VStack(content: content())
         self.scrollbar = scrollbar
+        self.scrollRequest = nil
+    }
+
+    /// Applies each requested movement once, after measuring the updated content.
+    /// The view clears the request after applying it. Subsequent browsing stays independent.
+    public init(scrollbar: TerminalScrollbar = TerminalScrollbar(), scrollRequest: Binding<TerminalScrollMovement?>,
+                @ViewBuilder _ content: () -> Content) {
+        self.content = VStack(content: content())
+        self.scrollbar = scrollbar
+        self.scrollRequest = scrollRequest
     }
 
     static var size: Int? { 1 }
@@ -20,6 +31,7 @@ public struct ScrollView<Content: View>: View, PrimitiveView {
     func buildNode(_ node: Node) {
         node.addNode(at: 0, Node(view: content.view))
         let control = ScrollControl(scrollbar: scrollbar)
+        control.request = scrollRequest
         control.contentControl = node.children[0].control(at: 0)
         control.viewportControl.addSubview(control.contentControl, at: 0)
         control.addSubview(control.viewportControl, at: 0)
@@ -32,6 +44,7 @@ public struct ScrollView<Content: View>: View, PrimitiveView {
         node.children[0].update(using: content.view)
         let control = node.control as! ScrollControl
         control.scrollbar = scrollbar
+        control.request = scrollRequest
         control.layer.invalidate()
     }
 
@@ -41,7 +54,9 @@ public struct ScrollView<Content: View>: View, PrimitiveView {
         let indicatorControl = ScrollbarControl()
         var scrollbar: TerminalScrollbar
         var state = TerminalScrollState(contentLength: 0, viewportLength: 0)
+        var request: Binding<TerminalScrollMovement?>?
         var pendingDestination: Int?
+        var drag: TerminalScrollbarDrag?
 
         init(scrollbar: TerminalScrollbar) {
             self.scrollbar = scrollbar
@@ -62,6 +77,10 @@ public struct ScrollView<Content: View>: View, PrimitiveView {
                 state.move(.reveal(destination ..< destination + 1))
                 pendingDestination = nil
             }
+            if let movement = request?.wrappedValue, state.viewportLength > 0 {
+                state.move(movement)
+                request?.wrappedValue = nil
+            }
             contentControl.layer.frame.position.line = Extended(-state.offset)
             indicatorControl.layer.frame = Rect(
                 position: Position(column: Extended(layout.gutterFrame.column), line: 0),
@@ -70,6 +89,40 @@ public struct ScrollView<Content: View>: View, PrimitiveView {
             indicatorControl.scrollbar = scrollbar
             layout.state = state
             indicatorControl.scrollLayout = layout
+        }
+
+        override func cancelPointer() { drag = nil }
+
+        override func addPointerRegions(to layout: inout ControlPointerLayout, frame: TerminalFrame, clip: TerminalFrame) {
+            guard let scroll = indicatorControl.scrollLayout else { return }
+            layout.map.addScrollLayout(scroll.translated(column: frame.column, line: frame.line), clippedTo: clip) {
+                ControlPointerTarget(control: self, part: $0)
+            }
+        }
+
+        override func handlePointer(_ gesture: TerminalPointerGesture<ControlPointerTarget>, at screenPoint: TerminalPoint, origin: TerminalPoint) {
+            guard let layout = indicatorControl.scrollLayout else { return }
+            let point = screenPoint.relative(to: origin)
+            switch gesture {
+            case .wheel(_, let direction):
+                if let movement = direction.verticalMovement { state.move(movement) }
+            case .press(let target):
+                drag = target.part == .thumb ? TerminalScrollbarDrag(at: point, layout: layout) : nil
+            case .drag(let target), .release(let target, _):
+                if target.part == .thumb, let drag {
+                    state = TerminalScrollState(contentLength: state.contentLength, viewportLength: state.viewportLength,
+                                                offset: drag.offset(at: point.line, in: layout))
+                }
+                if case .release(_, let inside) = gesture {
+                    drag = nil
+                    if inside, let movement = target.part?.movement { state.move(movement) }
+                }
+            }
+            if state != layout.state {
+                contentControl.layer.frame.position.line = Extended(-state.offset)
+                indicatorControl.scrollLayout?.state = state
+                layer.invalidate()
+            }
         }
 
         override func scroll(to position: Position) {
@@ -81,6 +134,7 @@ public struct ScrollView<Content: View>: View, PrimitiveView {
             contentControl.layer.frame.position.line = Extended(-state.offset)
             indicatorControl.scrollLayout?.state = state
             layer.invalidate()
+            super.scroll(to: Position(column: position.column, line: Extended(destination - state.offset)))
         }
     }
 

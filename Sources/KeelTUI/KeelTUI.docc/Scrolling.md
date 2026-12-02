@@ -27,6 +27,9 @@ Measure and wrap at the final `contentFrame.width`, then resolve the scroll stat
 from those rows and the content viewport. `TerminalScrollLayout` exposes read-only
 `contentFrame`, `spacingFrame`, and `scrollbarFrame` values for measurement, clipping,
 and drawing without duplicating width or coordinate calculations.
+The layout returned by a component draw also records the part of the scroll surface
+inside the canvas. Use `visibleRowRange` for those row indices and `frame(forVisibleIndex:)`
+for their on-screen cells. The scroll state's viewport length still describes the requested frame.
 
 The three independent settings are:
 
@@ -79,28 +82,37 @@ leave a stale position behind. Pass `in:` to input or movement when the size cha
 before the next draw. Heights exclude borders, titles, padding, and fixed headers.
 
 ```swift
-var text = TerminalTextViewport(
-    lines: ["A complete sentence.", "More content follows.", "日本語 and e\u{301}."],
-    scrollbar: TerminalScrollbar(gutter: .stable, contentSpacing: 1)
-)
+import KeelTUI
+
 let size = TerminalSize(width: 24, height: 2)
 let body = TerminalFrame(column: 0, line: 0, width: size.width, height: size.height)
-var canvas = TerminalCanvas(size: size)
-let layout = text.draw(on: &canvas, frame: body)
-// layout.scroll.state and layout.visibleLines describe this exact drawing.
+var text = TerminalTextViewport(lines: ["Ferries leave at dawn.", "Follow the blue rail.", "Cafe\u{301} (accented e)."],
+    scrollbar: TerminalScrollbar(gutter: .stable, contentSpacing: 1))
+var textCanvas = TerminalCanvas(size: size)
+text.draw(on: &textCanvas, frame: body)
+print(textCanvas.snapshot().text)
 text.handle(.pageDown, in: body)
-text.scroll(.end, in: body)
-text.draw(on: &canvas, frame: body)
+text.draw(on: &textCanvas, frame: body)
+print(textCanvas.snapshot().text)
 
-var list = TerminalSelectableList(
-    rows: (1 ... 20).map { "Item \($0)" },
-    scrollbar: TerminalScrollbar(gutter: .stable, contentSpacing: 1)
-)
-list.handle(.arrowDown, in: body) // changes selection and reveals it
-list.scroll(.pages(1), in: body) // changes only the viewing position
-list.revealSelection()           // explicitly returns to the selected item
-list.draw(on: &canvas, frame: body)
+var list = TerminalSelectableList(rows: ["Ferry landing", "Tide clock", "Lantern pier", "Boathouse steps", "Corner bakery"],
+    scrollbar: TerminalScrollbar(gutter: .stable, contentSpacing: 1))
+var listCanvas = TerminalCanvas(size: size)
+@MainActor func showList() {
+    list.draw(on: &listCanvas, frame: body)
+    print("Selected: \(list.rows[list.selectedIndex])\n" + listCanvas.snapshot().text)
+}
+list.handle(.arrowDown, in: body)
+showList()
+list.scroll(.pages(1), in: body)
+showList()
+list.revealSelection()
+showList()
 ```
+
+Page Down reveals `Café (accented e).` in the text snapshot. The acute accent combines with the final e in Café. The list selects Tide clock, browses to Lantern pier and Boathouse steps, then brings the selected Tide clock back into view.
+
+The list draws `›` beside the selected item and applies `selectedStyle` across its whole content row. The marker and gap use up to two cells and shrink first to leave room for a wide character. The marker is separate from the strings in `rows`. The spacing and scrollbar keep their own styles. A terminal text selection highlights the letters the user drags across. See <doc:MouseInput> for how an application can hand the mouse back to the terminal.
 
 List rows are single-line items, clipped horizontally; embedded newlines do not
 create extra item rows. For custom multi-line items, lay them out first, map each
@@ -115,26 +127,34 @@ move a copy of that same state before saving its offset. The common calculation
 does not assign keys, selection, focus, or a follow-the-end policy.
 
 ```swift
+import KeelTUI
+
 let scrollbar = TerminalScrollbar(gutter: .stable, contentSpacing: 1)
-var offset = 999 // arbitrary caller-owned position; layout will normalize it
 let frame = TerminalFrame(column: 0, line: 0, width: 20, height: 4)
-var rows: [String] = []
-let layout = scrollbar.layout(in: frame, offset: offset) { width in
-    rows = TerminalTextLayout.wrap("A long paragraph. 日本語 and e\u{301}.", width: width).map(\.text)
-    return rows.count
+let lines = (1 ... 12).map { "Line \($0)" }
+
+@MainActor func showPage(offset: Int) -> TerminalScrollState {
+    var rows: [String] = []
+    var canvas = TerminalCanvas(size: TerminalSize(width: frame.width, height: frame.height))
+    let layout = scrollbar.layout(in: frame, offset: offset) { width in
+        rows = lines.flatMap { TerminalTextLayout.wrap($0, width: width).map(\.text) }
+        return rows.count
+    }.clipped(to: canvas.bounds)
+    for index in layout.visibleRowRange {
+        let line = layout.contentFrame.line + (index - layout.state.offset)
+        canvas.draw(rows[index], column: layout.contentFrame.column, line: line, maxWidth: layout.contentFrame.width)
+    }
+    scrollbar.draw(on: &canvas, layout: layout)
+    print(canvas.snapshot().text)
+    return layout.state
 }
-var state = layout.state
-offset = state.offset
-var canvas = TerminalCanvas(size: TerminalSize(width: 20, height: 4))
-canvas.clear(frame: frame) // also clear content when reusing a canvas
-for (line, index) in state.visibleRange.enumerated() {
-    canvas.draw(rows[index], column: layout.contentFrame.column,
-                line: layout.contentFrame.line + line, maxWidth: layout.contentFrame.width)
-}
-scrollbar.draw(on: &canvas, layout: layout) // clears spacing and draws/clears the bar
-state.move(.pages(1)) // also .units(-1), .start, .end, .reveal(aRange)
-offset = state.offset
+
+var state = showPage(offset: 0)
+state.move(.pages(1))
+_ = showPage(offset: state.offset)
 ```
+
+The two snapshots show lines 1–4 and 5–8. To see clamping separately, `showPage(offset: 999)` prints lines 9–12 and returns offset 8.
 
 The layout-based drawing path clears spacing with a normal background and no
 selection, inversion, or emphasis. For a custom surface, use
@@ -172,14 +192,16 @@ Reading a layout or drawing a modal remains stateless; it does not mutate the
 modal's requested offset. Use `scroll(_:in:)`, or copy/move the returned state and
 assign its offset, instead of incrementing an unnormalized requested offset.
 
-`TerminalTable.layout(in:rowOffset:maxRows:)` and `draw` return the same shared
-layout for the scrolling body. The header uses the same content width, consumes
+`TerminalTable.layout(in:rowOffset:maxRows:)` measures the scrolling body.
+`draw` returns that layout clipped to the canvas for row and cell hits. The header uses the same content width, consumes
 one row, and never scrolls.
 `maxRows` further limits the actual body viewport. Selection highlighting is
 independent of `rowOffset`; reveal a selected record explicitly when that is the
 desired policy:
 
 ```swift
+import KeelTUI
+
 let table = TerminalTable(
     columns: [TerminalTableColumn(header: "Name", width: 12)],
     rows: (1 ... 30).map { TerminalTableRow(cells: [TerminalTableCell("Item \($0)")]) },
@@ -188,24 +210,58 @@ let table = TerminalTable(
 let frame = TerminalFrame(column: 0, line: 0, width: 20, height: 8)
 var canvas = TerminalCanvas(size: TerminalSize(width: 20, height: 8))
 var state = table.draw(on: &canvas, frame: frame, rowOffset: 999).state
+print(canvas.snapshot().text)
 state.move(.pages(-1)) // seven body rows, excluding the fixed header
 table.draw(on: &canvas, frame: frame, rowOffset: state.offset)
+print(canvas.snapshot().text)
 ```
 
-Declarative views need no externally stored offset:
+The simulated previous page keeps `Name` at the top and changes the body from Items 24–30 to Items 17–23.
+
+The following complete `main.swift` starts a mouse-enabled picker. Click an item to see its selection mark and the fixed readout change. Scroll the eight-row list to browse all 40 items.
 
 ```swift
-ScrollView(scrollbar: TerminalScrollbar(gutter: .stable, contentSpacing: 1)) {
-    ForEach(1 ... 40, id: \.self) { index in
-        Button("Item \(index)") { /* application action */ }
+import KeelTUI
+
+struct ItemPicker: View {
+    @State private var selected = 1
+
+    var body: some View {
+        GeometryReader { size in picker(narrow: size.width < 32) }
+    }
+
+    private func picker(narrow: Bool) -> some View {
+        VStack {
+            Text("Select an item").bold()
+            Text("Selected: Item \(selected)")
+            ScrollView(scrollbar: TerminalScrollbar(gutter: .stable, contentSpacing: 1)) {
+                ForEach(1 ... 40, id: \.self) { index in
+                    Button(action: { selected = index }) {
+                        Text("\(index == selected ? "(*)" : "( )") Item \(index)")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+            .frame(maxHeight: 8)
+            if narrow {
+                Text("Wheel to browse")
+                Text("Ctrl+D to quit")
+            } else {
+                Text("Wheel to browse · Ctrl+D to quit")
+            }
+        }
     }
 }
+
+Application(rootView: ItemPicker(), mouseMode: .buttonMotion).start()
 ```
 
 It displays overflow before focus changes, clips children to the content frame, and
 uses the shared range-revelation calculation when the existing focus mechanism
 selects a control. Content without selectable controls still gets an indicator;
-the existing declarative input mechanism only scrolls through focusable controls.
+with mouse reporting enabled, the wheel, direction arrows, track and thumb also browse plain content. See <doc:MouseInput> for capture and input examples.
+A caller can also pass `scrollRequest:` bound to an optional `TerminalScrollMovement`. A new request is applied once after layout and cleared. For example, request `.end` after appending a row whose result should be visible. Later wheel events keep their own position.
+
 `ScrollView` measures child layout at the final width; it does not change a child's
 own layout policy (for example, declarative `Text` remains single-line).
 An enclosing `.background(...)` also supplies the spacing background without
@@ -242,9 +298,9 @@ background: .blue)` to fill its normal surface, including spacing, with blue.
 
 ## Running the example
 
-Run the generic Scrolling example in the repository's `Examples/Scrolling`
-with `swift run` from its directory. Its README describes
-keys to compare spacing 0/1 in text, list, table, and modal displays, plus expected
-first-frame, endpoint, selection, and resize behavior. Run
+Run the Scrolling example in the repository's `Examples/Scrolling` with `swift run` from its directory.
+Browse from Harbor walk to Evening shore, or select one of the 60 stops. Choose **Copy text** (`c`),
+drag over the visible text and press **Cmd+C**. **Esc** returns to the same walk and selection.
+The example's README also covers spacing 0/1, the fixed table header, and resizing. Run
 `swift test` at the repository root for automated verification. Terminal-emulator
 visual inspection is a separate check.

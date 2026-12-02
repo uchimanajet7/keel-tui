@@ -114,22 +114,33 @@ public struct TerminalSelectableList: Equatable {
         _ = resolve(height: viewportHeight)
     }
 
-    /// Draws clipped single-row items and an indicator in separate columns.
+    /// Marks the selected item with `›` and styles its entire content row, including trailing space.
+    /// The marker column and its gap shrink first to leave room for a two-cell character.
+    /// Row strings and indices do not include the marker. The scrollbar and its spacing stay separate.
     /// `background` is the normal surface color, independent of row and selection styles.
     @discardableResult
     public mutating func draw(on canvas: inout TerminalCanvas, frame: TerminalFrame,
                               style: TerminalStyle = .plain,
                               selectedStyle: TerminalStyle = TerminalStyle(isReversed: true),
                               background: Color? = nil) -> TerminalScrollLayout {
-        let layout = layout(in: frame)
+        let layout = layout(in: frame).clipped(to: canvas.bounds)
         canvas.clear(frame: frame, style: TerminalStyle(background: background))
-        for (row, index) in layout.state.visibleRange.enumerated() {
+        let content = layout.contentFrame
+        let markerWidth = min(2, max(0, content.width - 2))
+        for index in layout.visibleRowRange {
             let text = rows[index].split(maxSplits: 1, omittingEmptySubsequences: false,
                                          whereSeparator: { $0.isNewline }).first.map(String.init) ?? ""
-            let rowStyle = index == selectedIndex ? selectedStyle : style
-            canvas.draw(text, column: layout.contentFrame.column, line: layout.contentFrame.line + row,
-                        maxWidth: layout.contentFrame.width,
-                        style: rowStyle.background(rowStyle.background ?? background))
+            let isSelected = index == selectedIndex
+            let itemStyle = isSelected ? selectedStyle : style
+            let rowStyle = itemStyle.background(itemStyle.background ?? background)
+            let line = content.line + (index - layout.state.offset)
+            if isSelected {
+                canvas.clear(frame: TerminalFrame(column: content.column, line: line, width: content.width, height: 1),
+                             style: rowStyle)
+                canvas.draw("›", column: content.column, line: line, maxWidth: markerWidth, style: rowStyle)
+            }
+            canvas.draw(text, column: content.column + markerWidth, line: line,
+                        maxWidth: content.width - markerWidth, style: rowStyle)
         }
         scrollbar.draw(on: &canvas, layout: layout, background: background)
         return layout
@@ -151,11 +162,16 @@ public struct TerminalSelectableList: Equatable {
 /// Wrapped text and the shared layout used to slice and draw it.
 public struct TerminalTextViewportLayout: Equatable {
     /// All display rows after wrapping at the final content width.
-    public let wrappedLines: [String]
+    public var wrappedLines: [String] { sourceRows.map { $0.line.text } }
+    public let sourceRows: [TerminalWrappedLine]
     /// Content/spacing/scrollbar geometry and the normalized display-row state.
-    public let scroll: TerminalScrollLayout
-    /// The display rows in the normalized visible range.
-    public var visibleLines: [String] { Array(wrappedLines[scroll.state.visibleRange]) }
+    public internal(set) var scroll: TerminalScrollLayout
+    /// The wrapped rows within the visible content area.
+    public var visibleLines: [String] { sourceRows[scroll.visibleRowRange].map { $0.line.text } }
+
+    public func textHit(at point: TerminalPoint) -> TerminalTextHit? {
+        scroll.textHit(at: point, rows: sourceRows)
+    }
 }
 
 /// A caller-owned viewport that wraps plain text or slices already laid-out rows.
@@ -241,16 +257,16 @@ public struct TerminalTextViewport: Equatable {
 
     /// Allocates the scrollbar and spacing before wrapping at the final content width.
     public mutating func layout(in frame: TerminalFrame) -> TerminalTextViewportLayout {
-        var wrapped: [String] = []
+        var wrapped: [TerminalWrappedLine] = []
         let input = lines.map { TerminalModalLine(text: $0) }
         let layout = scrollbar.layout(in: frame, offset: scrollOffset) { width in
-            wrapped = TerminalTextLayout.wrap(input, width: width).map(\.text)
+            wrapped = TerminalTextLayout.wrapWithSource(input, width: width)
             return wrapped.count
         }
         lastFrame = frame
         viewportHeight = layout.state.viewportLength
         scrollOffset = layout.state.offset
-        return TerminalTextViewportLayout(wrappedLines: wrapped, scroll: layout)
+        return TerminalTextViewportLayout(sourceRows: wrapped, scroll: layout)
     }
 
     /// Draws wrapped rows and the indicator without overlapping the content.
@@ -258,11 +274,14 @@ public struct TerminalTextViewport: Equatable {
     @discardableResult
     public mutating func draw(on canvas: inout TerminalCanvas, frame: TerminalFrame,
                               style: TerminalStyle = .plain, background: Color? = nil) -> TerminalTextViewportLayout {
-        let layout = layout(in: frame)
+        var layout = layout(in: frame)
+        layout.scroll = layout.scroll.clipped(to: canvas.bounds)
         canvas.clear(frame: frame, style: TerminalStyle(background: background))
-        for (row, text) in layout.visibleLines.enumerated() {
-            canvas.draw(text, column: layout.scroll.contentFrame.column, line: layout.scroll.contentFrame.line + row,
-                        maxWidth: layout.scroll.contentFrame.width, style: style.background(style.background ?? background))
+        let content = layout.scroll.contentFrame
+        for index in layout.scroll.visibleRowRange {
+            let line = content.line + (index - layout.scroll.state.offset)
+            canvas.draw(layout.sourceRows[index].line.text, column: content.column, line: line,
+                        maxWidth: content.width, style: style.background(style.background ?? background))
         }
         scrollbar.draw(on: &canvas, layout: layout.scroll, background: background)
         return layout
@@ -304,6 +323,9 @@ public struct TerminalFocusCoordinator: Equatable {
 }
 
 public struct TerminalStatusBarItem: Equatable {
+    /// Set an ID to associate this item with an application action.
+    public var actionID: String?
+    public var showsWhenDisabled: Bool
     public var shortcut: String
     public var label: String
     public var compactLabel: String?
@@ -314,6 +336,16 @@ public struct TerminalStatusBarItem: Equatable {
     public var labelStyle: TerminalStyle?
 
     public init(
+        shortcut: String, label: String, compactLabel: String? = nil, retentionPriority: Int = 0,
+        isVisible: Bool = true, isEnabled: Bool = true, shortcutStyle: TerminalStyle? = nil,
+        labelStyle: TerminalStyle? = nil
+    ) {
+        self.init(shortcut: shortcut, label: label, compactLabel: compactLabel, retentionPriority: retentionPriority,
+                  isVisible: isVisible, isEnabled: isEnabled, shortcutStyle: shortcutStyle, labelStyle: labelStyle,
+                  actionID: nil)
+    }
+
+    public init(
         shortcut: String,
         label: String,
         compactLabel: String? = nil,
@@ -321,8 +353,12 @@ public struct TerminalStatusBarItem: Equatable {
         isVisible: Bool = true,
         isEnabled: Bool = true,
         shortcutStyle: TerminalStyle? = nil,
-        labelStyle: TerminalStyle? = nil
+        labelStyle: TerminalStyle? = nil,
+        actionID: String?,
+        showsWhenDisabled: Bool = false
     ) {
+        self.actionID = actionID
+        self.showsWhenDisabled = showsWhenDisabled
         self.shortcut = shortcut
         self.label = label
         self.compactLabel = compactLabel
@@ -375,52 +411,62 @@ public struct TerminalStatusBar: Equatable {
         return TerminalDisplayWidth.padRight(resolvedLayout(width: width).content, toWidth: width)
     }
 
-    public func draw(on canvas: inout TerminalCanvas, frame: TerminalFrame) {
-        guard frame.height > 0, frame.width > 0 else { return }
-        canvas.draw(
-            String(repeating: " ", count: max(0, frame.width)),
-            column: frame.column,
-            line: frame.line,
-            maxWidth: frame.width,
-            style: backgroundStyle
-        )
+    private struct Run {
+        let text: String
+        let style: TerminalStyle
+        let frame: TerminalFrame
+        let action: TerminalBindingAction?
+    }
 
-        let layout = resolvedLayout(width: frame.width)
-        guard !layout.items.isEmpty else { return }
-
+    private func runs(in frame: TerminalFrame) -> [Run] {
+        guard !frame.isEmpty else { return [] }
         var column = frame.column + 1
-        for (index, resolved) in layout.items.enumerated() {
-            if index > 0 {
-                canvas.draw("  ", column: column, line: frame.line, maxWidth: 2, style: backgroundStyle)
-                column += 2
+        var runs: [Run] = []
+        for resolved in resolvedLayout(width: frame.width).items {
+            let item = resolved.item
+            let action = item.actionID.map { TerminalBindingAction(id: $0, isEnabled: item.isEnabled) }
+            func append(_ text: String, style: TerminalStyle) {
+                let width = TerminalDisplayWidth.width(of: text)
+                let region = TerminalFrame(column: column, line: frame.line, width: width, height: 1)
+                runs.append(Run(text: text, style: style, frame: region, action: action))
+                column += width
             }
-            let shortcutWidth = TerminalDisplayWidth.width(of: resolved.item.shortcut)
-            canvas.draw(
-                resolved.item.shortcut,
-                column: column,
-                line: frame.line,
-                maxWidth: shortcutWidth,
-                style: resolved.item.shortcutStyle ?? shortcutStyle
-            )
-            column += shortcutWidth
-            canvas.draw(" ", column: column, line: frame.line, maxWidth: 1, style: backgroundStyle)
+            append(item.shortcut, style: item.shortcutStyle ?? shortcutStyle)
             column += 1
-            let labelWidth = TerminalDisplayWidth.width(of: resolved.label)
-            canvas.draw(
-                resolved.label,
-                column: column,
-                line: frame.line,
-                maxWidth: labelWidth,
-                style: resolved.item.labelStyle ?? labelStyle
-            )
-            column += labelWidth
+            append(resolved.label, style: item.labelStyle ?? labelStyle)
+            column += 2
+        }
+        return runs
+    }
+
+    /// Measure shortcut and label cells in the supplied frame. Padding and separators have no action.
+    public func actionRegions(in frame: TerminalFrame) -> [TerminalActionRegion] {
+        runs(in: frame).compactMap { run in
+            guard let action = run.action, !run.frame.isEmpty else { return nil }
+            return TerminalActionRegion(action: action, frame: run.frame)
+        }
+    }
+
+    public func draw(on canvas: inout TerminalCanvas, frame: TerminalFrame) {
+        _ = drawWithActionRegions(on: &canvas, frame: frame)
+    }
+
+    /// Draw the bar and return the shortcut and label cells that fit on this canvas.
+    public func drawWithActionRegions(on canvas: inout TerminalCanvas, frame: TerminalFrame) -> [TerminalActionRegion] {
+        guard !frame.isEmpty else { return [] }
+        canvas.draw(String(repeating: " ", count: frame.width), column: frame.column,
+                    line: frame.line, maxWidth: frame.width, style: backgroundStyle)
+        return runs(in: frame).compactMap { run in
+            let painted = canvas.draw(run.text, in: run.frame, style: run.style)
+            guard let action = run.action, let painted else { return nil }
+            return TerminalActionRegion(action: action, frame: painted)
         }
     }
 
     private func resolvedLayout(width: Int) -> ResolvedLayout {
         guard width > 0 else { return ResolvedLayout(items: []) }
 
-        let candidates = items.filter { $0.isVisible && $0.isEnabled }
+        let candidates = items.filter { $0.isVisible && ($0.isEnabled || $0.showsWhenDisabled) }
         guard !candidates.isEmpty else { return ResolvedLayout(items: []) }
 
         var labels = candidates.map(\.label)

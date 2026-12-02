@@ -4,6 +4,14 @@ public struct TerminalSize: Equatable {
     public var width: Int
     public var height: Int
 
+    /// Current display-cell dimensions, or nil if this output has no sized terminal.
+    public static func read(from output: FileHandle = .standardOutput) -> Self? {
+        var size = winsize()
+        guard ioctl(output.fileDescriptor, UInt(TIOCGWINSZ), &size) == 0,
+              size.ws_col > 0, size.ws_row > 0 else { return nil }
+        return Self(width: Int(size.ws_col), height: Int(size.ws_row))
+    }
+
     public init(width: Int, height: Int) {
         self.width = max(0, width)
         self.height = max(0, height)

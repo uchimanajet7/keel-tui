@@ -11,6 +11,8 @@ public enum TerminalBindingHelpKeyColumnScope: Equatable, Sendable {
 }
 
 public struct TerminalKeyBindingPresentation: Equatable {
+    /// Opt in for a callable action. Descriptive key legends remain display-only.
+    public var isActionable: Bool
     public var id: String
     public var shortcut: String
     public var description: String
@@ -24,6 +26,17 @@ public struct TerminalKeyBindingPresentation: Equatable {
     public var descriptionStyle: TerminalStyle
 
     public init(
+        id: String, shortcut: String, description: String, compactDescription: String? = nil,
+        groupID: String, groupTitle: String, retentionPriority: Int = 0,
+        isVisible: Bool = true, isEnabled: Bool = true,
+        shortcutStyle: TerminalStyle = .plain, descriptionStyle: TerminalStyle = .plain
+    ) {
+        self.init(id: id, shortcut: shortcut, description: description, compactDescription: compactDescription,
+                  groupID: groupID, groupTitle: groupTitle, retentionPriority: retentionPriority, isVisible: isVisible,
+                  isEnabled: isEnabled, shortcutStyle: shortcutStyle, descriptionStyle: descriptionStyle, isActionable: false)
+    }
+
+    public init(
         id: String,
         shortcut: String,
         description: String,
@@ -34,8 +47,10 @@ public struct TerminalKeyBindingPresentation: Equatable {
         isVisible: Bool = true,
         isEnabled: Bool = true,
         shortcutStyle: TerminalStyle = .plain,
-        descriptionStyle: TerminalStyle = .plain
+        descriptionStyle: TerminalStyle = .plain,
+        isActionable: Bool
     ) {
+        self.isActionable = isActionable
         self.id = id
         self.shortcut = shortcut
         self.description = description
@@ -62,9 +77,11 @@ public enum TerminalKeyBindingPresentationAdapter {
                 compactLabel: binding.compactDescription,
                 retentionPriority: binding.retentionPriority,
                 isVisible: true,
-                isEnabled: true,
+                isEnabled: binding.isEnabled,
                 shortcutStyle: binding.shortcutStyle,
-                labelStyle: binding.descriptionStyle
+                labelStyle: binding.descriptionStyle,
+                actionID: binding.isActionable ? binding.id : nil,
+                showsWhenDisabled: disabledVisibility == .include
             )
         }
     }
@@ -148,56 +165,27 @@ public enum TerminalBindingHelp {
         keyWidth: Int,
         width: Int
     ) -> [TerminalModalLine] {
-        let spacing = 2
-        let prefixWidth = keyWidth + spacing
-
+        let action = binding.isActionable ? TerminalBindingAction(id: binding.id, isEnabled: binding.isEnabled) : nil
+        let shortcut = TerminalStyledTextSegment(binding.shortcut, style: binding.shortcutStyle, action: action)
+        let description = TerminalModalLine(segments: [
+            TerminalStyledTextSegment(binding.description, style: binding.descriptionStyle, action: action)
+        ])
+        let prefixWidth = keyWidth + 2
         guard width > prefixWidth else {
-            var lines = [
-                TerminalModalLine(
-                    segments: [
-                        TerminalStyledTextSegment(binding.shortcut, style: binding.shortcutStyle)
-                    ]
-                )
-            ]
-            if !binding.description.isEmpty {
-                lines.append(
-                    contentsOf: TerminalTextLayout.wrap(
-                        binding.description,
-                        width: width,
-                        style: binding.descriptionStyle
-                    )
-                )
-            }
-            return lines
+            let body = binding.description.isEmpty ? [] : TerminalTextLayout.wrap([description], width: width)
+            return [TerminalModalLine(segments: [shortcut])] + body
         }
 
-        let descriptionWidth = width - prefixWidth
-        let wrappedDescription = TerminalTextLayout.wrap(
-            binding.description,
-            width: descriptionWidth,
-            style: binding.descriptionStyle
-        )
-        let key = TerminalDisplayWidth.padRight(binding.shortcut, toWidth: keyWidth)
-
-        return wrappedDescription.enumerated().map { index, descriptionLine in
+        let wrapped = TerminalTextLayout.wrap([description], width: width - prefixWidth)
+        return wrapped.enumerated().map { row, line in
             var segments: [TerminalStyledTextSegment] = []
-            if index == 0 {
-                segments.append(TerminalStyledTextSegment(key, style: binding.shortcutStyle))
-            } else {
-                segments.append(
-                    TerminalStyledTextSegment(
-                        String(repeating: " ", count: keyWidth),
-                        style: binding.shortcutStyle
-                    )
-                )
+            if row == 0 { segments.append(shortcut) }
+            let padding = keyWidth - (row == 0 ? TerminalDisplayWidth.width(of: shortcut.text) : 0)
+            if padding > 0 {
+                segments.append(TerminalStyledTextSegment(String(repeating: " ", count: padding), style: binding.shortcutStyle))
             }
-            segments.append(
-                TerminalStyledTextSegment(
-                    String(repeating: " ", count: spacing),
-                    style: binding.descriptionStyle
-                )
-            )
-            segments.append(contentsOf: descriptionLine.segments)
+            segments.append(TerminalStyledTextSegment("  ", style: binding.descriptionStyle))
+            segments.append(contentsOf: line.segments)
             return TerminalModalLine(segments: segments)
         }
     }

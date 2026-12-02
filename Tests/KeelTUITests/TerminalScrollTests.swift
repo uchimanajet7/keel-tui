@@ -416,8 +416,8 @@ final class TerminalScrollTests: XCTestCase {
         var list = TerminalSelectableList(rows: ["X", "Y", "Z", "W"])
         list.draw(on: &canvas, frame: frame, style: TerminalStyle(background: .red))
         XCTAssertEqual(canvas.snapshot().style(column: 0, line: 0), TerminalStyle(isReversed: true))
-        XCTAssertEqual(canvas.snapshot().style(column: 0, line: 1), TerminalStyle(background: .red))
-        XCTAssertEqual(canvas.snapshot().style(column: 1, line: 0), .plain)
+        XCTAssertEqual(canvas.snapshot().style(column: 2, line: 1), TerminalStyle(background: .red))
+        XCTAssertEqual(canvas.snapshot().style(column: 1, line: 0), TerminalStyle(isReversed: true))
 
         let modal = TerminalModal(title: "M", lines: ["X", "Y", "Z"], preferredWidth: 10,
                                   minimumWidth: 2, preferredHeight: 4, contentStyle: emphasis)
@@ -427,6 +427,40 @@ final class TerminalScrollTests: XCTestCase {
         XCTAssertEqual(canvas.snapshot().style(column: layout.contentFrame.column, line: layout.contentFrame.line), emphasis)
         XCTAssertEqual(canvas.snapshot().style(column: layout.contentFrame.column - 1, line: layout.contentFrame.line), .plain)
         XCTAssertEqual(canvas.snapshot().style(column: layout.scroll.scrollbarFrame.column, line: layout.contentFrame.line), .plain)
+    }
+
+    func testListMarksTheWholeSelectedRowAndLeavesTheScrollbarAndOtherRowsAlone() {
+        var list = TerminalSelectableList(rows: ["Cafe\u{301}", "", "桜橋"],
+                                          scrollbar: TerminalScrollbar(gutter: .stable, contentSpacing: 1))
+        let frame = TerminalFrame(column: 1, line: 0, width: 12, height: 3)
+        var canvas = TerminalCanvas(size: .init(width: 14, height: 3))
+        let layout = list.draw(on: &canvas, frame: frame)
+        let row = layout.contentFrame
+        let snapshot = canvas.snapshot()
+        XCTAssertTrue(snapshot.line(0).contains("› Cafe\u{301}"))
+        for column in row.column ... row.maxColumn {
+            XCTAssertEqual(snapshot.style(column: column, line: 0)?.isReversed, true)
+        }
+        XCTAssertEqual(snapshot.style(column: layout.spacingFrame.column, line: 0), .plain)
+        XCTAssertEqual(snapshot.style(column: layout.scrollbarFrame.column, line: 0), .plain)
+        XCTAssertEqual(list.visibleRows(height: 3).first?.text, "Cafe\u{301}")
+
+        list.handle(.arrowDown, in: frame)
+        list.draw(on: &canvas, frame: frame)
+        XCTAssertEqual(canvas.snapshot().cells[0][row.column].text, " ")
+        XCTAssertEqual(canvas.snapshot().style(column: row.maxColumn, line: 0), .plain)
+        XCTAssertEqual(canvas.snapshot().cells[1][row.column].text, "›")
+        XCTAssertEqual(canvas.snapshot().style(column: row.maxColumn, line: 1)?.isReversed, true)
+    }
+
+    func testListMarkerLeavesRoomForWideTextInNarrowFrames() {
+        var list = TerminalSelectableList(rows: ["桜A"])
+        for (width, expected) in [(1, " "), (2, "桜"), (3, "›桜"), (4, "› 桜"), (5, "› 桜A")] {
+            var canvas = TerminalCanvas(size: .init(width: width, height: 1))
+            list.draw(on: &canvas, frame: TerminalFrame(column: 0, line: 0, width: width, height: 1))
+            XCTAssertEqual(canvas.snapshot().line(0), expected)
+            XCTAssertEqual(canvas.snapshot().style(column: width - 1, line: 0)?.isReversed, true)
+        }
     }
 
     func testTableSpacingClipsFixedHeaderAndSelectedRowsAtTheSameWidth() {

@@ -14,7 +14,7 @@ struct ColorCell: View {
                 .padding(.horizontal, 1)
                 .border()
             Text(colorState.name)
-            Text("(\(colorState.fgCode), \(colorState.bgCode))")
+            Text("FG \(colorState.fgCode)  BG \(colorState.bgCode)")
         }
         .frame(width: 16, alignment: .center)
     }

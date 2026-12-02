@@ -1,12 +1,33 @@
 import Foundation
 
+/// An application action carried through presentation and wrapping.
+public struct TerminalBindingAction: Equatable {
+    public var id: String
+    public var isEnabled: Bool
+    public init(id: String, isEnabled: Bool = true) {
+        self.id = id
+        self.isEnabled = isEnabled
+    }
+}
+
+public struct TerminalActionRegion: Equatable {
+    public let action: TerminalBindingAction
+    public let frame: TerminalFrame
+}
+
 public struct TerminalStyledTextSegment: Equatable {
     public var text: String
     public var style: TerminalStyle
+    public var action: TerminalBindingAction?
 
     public init(_ text: String, style: TerminalStyle = .plain) {
+        self.init(text, style: style, action: nil)
+    }
+
+    public init(_ text: String, style: TerminalStyle = .plain, action: TerminalBindingAction?) {
         self.text = text
         self.style = style
+        self.action = action
     }
 }
 
@@ -15,179 +36,152 @@ public enum TerminalTextWrapPolicy: Equatable, Sendable {
     case wordBoundary
 }
 
+public struct TerminalTextHit: Equatable {
+    public let sourceLine: Int
+    /// Offsets in Swift Characters within the original input line, including embedded newlines.
+    public let characterRange: Range<Int>
+    public let frame: TerminalFrame
+}
+
+public struct TerminalWrappedLine: Equatable {
+    public let line: TerminalModalLine
+    public let sourceLine: Int
+    public let characterRange: Range<Int>
+    /// Width of the synthetic continuation indent in display cells.
+    public let indentWidth: Int
+
+    /// Map a visible cell back to the complete source character and its painted cells.
+    public func hit(at point: TerminalPoint, in frame: TerminalFrame) -> TerminalTextHit? {
+        hit(at: point, in: frame, clippedTo: frame)
+    }
+
+    /// Keep the row's text origin when a canvas or parent shows only part of the row.
+    public func hit(at point: TerminalPoint, in frame: TerminalFrame, clippedTo clip: TerminalFrame) -> TerminalTextHit? {
+        let visible = frame.intersection(clip)
+        guard visible.contains(point), point.line == frame.line else { return nil }
+        let cells = TerminalTextCells(line.text)
+        let column = point.column - frame.column
+        guard column >= indentWidth, let glyph = cells.glyph(at: column) else { return nil }
+        let indentCount = cells.characters.count - characterRange.count
+        let index = characterRange.lowerBound + glyph.index - indentCount
+        let start = cells.column(atCharacterOffset: glyph.index)
+        let width = TerminalDisplayWidth.width(of: glyph.character)
+        let glyphFrame = TerminalFrame(column: frame.column + start, line: point.line, width: width, height: 1)
+        guard characterRange.contains(index), glyphFrame.intersection(visible) == glyphFrame else { return nil }
+        return TerminalTextHit(sourceLine: sourceLine, characterRange: index..<index + 1, frame: glyphFrame)
+    }
+}
+
 public enum TerminalTextLayout {
     private struct StyledCharacter {
-        var character: Character
-        var style: TerminalStyle
+        let character: Character
+        let style: TerminalStyle
+        let action: TerminalBindingAction?
     }
 
     public static func wrap(
-        _ text: String,
-        width: Int,
-        style: TerminalStyle = .plain,
-        continuationIndent: String = "",
+        _ text: String, width: Int, style: TerminalStyle = .plain, continuationIndent: String = "",
         policy: TerminalTextWrapPolicy = .wordBoundary
     ) -> [TerminalModalLine] {
-        wrap(
-            [
-                TerminalModalLine(
-                    text: text,
-                    style: style,
-                    continuationIndent: continuationIndent
-                )
-            ],
-            width: width,
-            policy: policy
-        )
+        wrap([TerminalModalLine(text: text, style: style, continuationIndent: continuationIndent)], width: width, policy: policy)
     }
 
-    public static func wrap(
-        _ lines: [TerminalModalLine],
-        width: Int,
-        policy: TerminalTextWrapPolicy = .wordBoundary
-    ) -> [TerminalModalLine] {
-        lines.flatMap { line in
-            logicalLines(from: line).flatMap { logicalLine in
-                wrapLogicalLine(
-                    logicalLine.characters,
-                    width: width,
-                    style: logicalLine.style,
-                    continuationIndent: line.continuationIndent,
-                    continuationIndentStyle: line.continuationIndentStyle,
-                    policy: policy
-                )
-            }
-        }
+    public static func wrap(_ lines: [TerminalModalLine], width: Int,
+                            policy: TerminalTextWrapPolicy = .wordBoundary) -> [TerminalModalLine] {
+        wrapWithSource(lines, width: width, policy: policy).map(\.line)
     }
 
-    private static func logicalLines(
-        from line: TerminalModalLine
-    ) -> [(characters: [StyledCharacter], style: TerminalStyle)] {
-        var result: [(characters: [StyledCharacter], style: TerminalStyle)] = []
-        var characters: [StyledCharacter] = []
-        var emptyLineStyle = line.style
-
-        for segment in line.segments {
-            for character in segment.text {
-                let value = String(character)
-                if value == "\n" || value == "\r" || value == "\r\n" {
-                    result.append((characters, characters.first?.style ?? emptyLineStyle))
-                    characters = []
-                    emptyLineStyle = segment.style
+    /// Keep original line and Character ranges while wrapping, including repeated text and empty lines.
+    public static func wrapWithSource(_ lines: [TerminalModalLine], width: Int,
+                                      policy: TerminalTextWrapPolicy = .wordBoundary) -> [TerminalWrappedLine] {
+        var result: [TerminalWrappedLine] = []
+        for (source, line) in lines.enumerated() {
+            let segments = line.segments
+            var segment = 0, segmentEnd = segments.first?.text.utf8.count ?? 0
+            var byte = 0, start = 0, index = 0
+            var characters: [StyledCharacter] = []
+            var emptyStyle = line.style
+            // A style boundary can bisect a grapheme. Its leading scalar supplies the style and action.
+            for character in line.text {
+                while byte >= segmentEnd, segment + 1 < segments.count {
+                    segment += 1
+                    segmentEnd += segments[segment].text.utf8.count
+                }
+                let run = segments[segment]
+                if character == "\r" || character == "\n" || character == "\r\n" {
+                    appendRows(characters, source: source, start: start, width: width, line: line,
+                               emptyStyle: emptyStyle, into: &result)
+                    start = index + 1
+                    characters.removeAll(keepingCapacity: true)
+                    emptyStyle = run.style
                 } else {
-                    characters.append(StyledCharacter(character: character, style: segment.style))
+                    characters.append(StyledCharacter(character: character, style: run.style, action: run.action))
                 }
+                byte += String(character).utf8.count
+                index += 1
             }
+            appendRows(characters, source: source, start: start, width: width, line: line,
+                       emptyStyle: emptyStyle, into: &result)
         }
-        result.append((characters, characters.first?.style ?? emptyLineStyle))
         return result
     }
 
-    private static func wrapLogicalLine(
-        _ characters: [StyledCharacter],
-        width: Int,
-        style: TerminalStyle,
-        continuationIndent: String,
-        continuationIndentStyle: TerminalStyle,
-        policy: TerminalTextWrapPolicy
-    ) -> [TerminalModalLine] {
-        guard width > 0 else {
-            return [TerminalModalLine(text: "", style: style)]
+    private static func appendRows(_ characters: [StyledCharacter], source: Int, start: Int, width: Int,
+                                   line: TerminalModalLine, emptyStyle: TerminalStyle, into result: inout [TerminalWrappedLine]) {
+        guard width > 0, !characters.isEmpty else {
+            result.append(TerminalWrappedLine(line: TerminalModalLine(text: "", style: characters.first?.style ?? emptyStyle),
+                                              sourceLine: source, characterRange: start..<start, indentWidth: 0))
+            return
         }
-        guard !characters.isEmpty else {
-            return [TerminalModalLine(text: "", style: style)]
+        let indent = TerminalDisplayWidth.truncate(line.continuationIndent, toWidth: width - 1)
+        let indentWidth = TerminalDisplayWidth.width(of: indent)
+        var first = 0
+        while first < characters.count {
+            let prefix = first == 0 ? 0 : indentWidth
+            var fit = first, used = prefix
+            var lastBreak: Int?, sawWord = false
+            while fit < characters.count {
+                let character = characters[fit].character
+                let size = TerminalDisplayWidth.width(of: character)
+                if used + size > width { break }
+                if character.isWhitespace {
+                    if sawWord { lastBreak = fit }
+                } else { sawWord = true }
+                used += size
+                fit += 1
+            }
+            if fit == first { fit += 1 }
+            var end = fit, next = fit
+            if fit < characters.count {
+                if sawWord && characters[fit].character.isWhitespace { lastBreak = fit }
+                if let boundary = lastBreak {
+                    end = boundary
+                    next = boundary
+                    while next < characters.count && characters[next].character.isWhitespace { next += 1 }
+                }
+            }
+            var segments: [TerminalStyledTextSegment] = []
+            if first > 0 && !indent.isEmpty {
+                segments.append(TerminalStyledTextSegment(indent, style: line.continuationIndentStyle))
+            }
+            for unit in characters[first..<end] {
+                if let i = segments.indices.last, segments[i].style == unit.style, segments[i].action == unit.action {
+                    segments[i].text.append(unit.character)
+                } else {
+                    segments.append(TerminalStyledTextSegment(String(unit.character), style: unit.style, action: unit.action))
+                }
+            }
+            result.append(TerminalWrappedLine(line: TerminalModalLine(segments: segments), sourceLine: source,
+                                              characterRange: (start + first)..<(start + end), indentWidth: prefix))
+            first = next
         }
-
-        var remaining = characters
-        var result: [TerminalModalLine] = []
-        var isContinuation = false
-
-        while !remaining.isEmpty {
-            let indent = isContinuation
-                ? TerminalDisplayWidth.truncate(continuationIndent, toWidth: max(0, width - 1))
-                : ""
-            let indentWidth = TerminalDisplayWidth.width(of: indent)
-            let availableWidth = max(1, width - indentWidth)
-
-            var fitCount = 0
-            var usedWidth = 0
-            for unit in remaining {
-                let characterWidth = TerminalDisplayWidth.width(of: unit.character)
-                if usedWidth + characterWidth > availableWidth {
-                    break
-                }
-                fitCount += 1
-                usedWidth += characterWidth
-            }
-
-            if fitCount == 0 {
-                fitCount = 1
-            }
-
-            var takeCount = fitCount
-            var consumeCount = fitCount
-            if fitCount < remaining.count, policy == .wordBoundary {
-                var boundary: Int?
-                var sawNonWhitespace = false
-                for index in 0 ..< fitCount {
-                    if remaining[index].character.isWhitespace {
-                        if sawNonWhitespace {
-                            boundary = index
-                        }
-                    } else {
-                        sawNonWhitespace = true
-                    }
-                }
-
-                if sawNonWhitespace, remaining[fitCount].character.isWhitespace {
-                    boundary = fitCount
-                }
-
-                if let boundary {
-                    takeCount = boundary
-                    consumeCount = boundary
-                    while consumeCount < remaining.count, remaining[consumeCount].character.isWhitespace {
-                        consumeCount += 1
-                    }
-                }
-            }
-
-            if takeCount == 0 {
-                takeCount = fitCount
-                consumeCount = fitCount
-            }
-
-            var output: [StyledCharacter] = []
-            if !indent.isEmpty {
-                output.append(contentsOf: indent.map {
-                    StyledCharacter(character: $0, style: continuationIndentStyle)
-                })
-            }
-            output.append(contentsOf: remaining.prefix(takeCount))
-            result.append(makeLine(from: output, fallbackStyle: style))
-            remaining.removeFirst(min(consumeCount, remaining.count))
-            isContinuation = true
-        }
-
-        return result
     }
+}
 
-    private static func makeLine(
-        from characters: [StyledCharacter],
-        fallbackStyle: TerminalStyle
-    ) -> TerminalModalLine {
-        guard !characters.isEmpty else {
-            return TerminalModalLine(text: "", style: fallbackStyle)
-        }
-
-        var segments: [TerminalStyledTextSegment] = []
-        for unit in characters {
-            if let lastIndex = segments.indices.last, segments[lastIndex].style == unit.style {
-                segments[lastIndex].text.append(unit.character)
-            } else {
-                segments.append(TerminalStyledTextSegment(String(unit.character), style: unit.style))
-            }
-        }
-        return TerminalModalLine(segments: segments)
+extension TerminalScrollLayout {
+    func textHit(at point: TerminalPoint, rows: [TerminalWrappedLine]) -> TerminalTextHit? {
+        guard let index = visibleIndex(at: point), rows.indices.contains(index) else { return nil }
+        let row = TerminalFrame(column: contentFrame.column, line: point.line, width: contentFrame.width, height: 1)
+        return rows[index].hit(at: point, in: row, clippedTo: visibleFrame)
     }
 }
