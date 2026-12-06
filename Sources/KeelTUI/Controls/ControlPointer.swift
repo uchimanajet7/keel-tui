@@ -3,11 +3,15 @@ import Foundation
 struct ControlPointerTarget: Hashable {
     let control: Control
     var part: TerminalScrollTarget?
+    var identity: AnyHashable?
 
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.control === rhs.control && lhs.part == rhs.part }
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.control === rhs.control && lhs.part == rhs.part && lhs.identity == rhs.identity
+    }
     func hash(into hasher: inout Hasher) {
         hasher.combine(ObjectIdentifier(control))
         hasher.combine(part)
+        hasher.combine(identity)
     }
 }
 
@@ -18,8 +22,7 @@ struct ControlPointerLayout {
     var clippedGlyphCells: Set<TerminalPoint> = []
 
     /// Keep the button's padding and swatch clickable, omitting any cells the renderer clipped.
-    mutating func addButton(_ control: Control, in frame: TerminalFrame) {
-        let target = ControlPointerTarget(control: control)
+    mutating func addButton(_ target: ControlPointerTarget, in frame: TerminalFrame) {
         guard clippedGlyphCells.contains(where: frame.contains) else {
             map.add(target, in: frame)
             return

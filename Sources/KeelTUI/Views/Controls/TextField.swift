@@ -42,21 +42,25 @@ public struct TextField: View, PrimitiveView {
     }
 
     private class TextFieldControl: Control {
+        private struct PointerHit {
+            let point: TerminalPoint
+            let origin: TerminalPoint
+            let firstColumn: Int
+            let character: Int?
+        }
+
         var placeholder: TerminalTextCells
         var placeholderColor: Color
         var action: (String) -> Void
 
         private var draft: Binding<String>?
-        private var text = ""
+        private var selection = TerminalTextSelection()
         private var cells = TerminalTextCells("")
-        private var anchor = 0
-        private var caret = 0
-        // A terminal can deliver a grapheme in fragments. Its insertion boundary may
-        // temporarily lie inside the grapheme formed with the unchanged suffix.
-        private var insertionByteOffset: Int?
+        private var draftRevision = 0
         private var firstColumn = 0
-        private var lastPointerColumn: Int?
-        private var selection: Range<Int> { min(anchor, caret)..<max(anchor, caret) }
+        private var clippedGlyphCells: Set<TerminalPoint> = []
+        private var lastPointer: PointerHit?
+        private var clickBeforeScroll: PointerHit?
 
         init(placeholder: String, placeholderColor: Color, action: @escaping (String) -> Void) {
             self.placeholder = TerminalTextCells(placeholder)
@@ -66,12 +70,10 @@ public struct TextField: View, PrimitiveView {
 
         func synchronize(_ binding: Binding<String>?) {
             draft = binding
-            guard let value = binding?.wrappedValue, !value.utf8.elementsEqual(text.utf8) else { return }
-            insertionByteOffset = nil
-            text = value
+            guard let value = binding?.wrappedValue, selection.synchronize(value) else { return }
+            draftRevision += 1
+            cancelPointer()
             cells = TerminalTextCells(value)
-            caret = value.count
-            anchor = caret
             revealCaret()
         }
 
@@ -88,30 +90,19 @@ public struct TextField: View, PrimitiveView {
 
         private func revealCaret() {
             let width = max(1, layer.frame.size.width.intValue)
-            let column = cells.column(atCharacterOffset: caret)
+            let forward = selection.caret > selection.anchor
+            // Keep the moving end of a selection visible, including both cells of its last glyph.
+            let start = cells.column(atCharacterOffset: forward ? selection.caret - 1 : selection.caret)
+            let end = cells.column(atCharacterOffset: selection.caret) - (forward ? 1 : 0)
             firstColumn = max(0, min(firstColumn, cells.width + 1 - width))
-            firstColumn = min(firstColumn, column)
-            if column - firstColumn >= width { firstColumn = column - width + 1 }
+            firstColumn = min(firstColumn, start)
+            if end - firstColumn >= width { firstColumn = end - width + 1 }
             if cells.glyph(at: firstColumn)?.continuation == true { firstColumn += 1 }
         }
 
-        private func replaceSelection(with replacement: String) {
-            let range: Range<String.Index>
-            if let insertionByteOffset, selection.isEmpty {
-                let index = text.utf8.index(text.utf8.startIndex, offsetBy: insertionByteOffset)
-                range = index..<index
-            } else {
-                let lower = text.index(text.startIndex, offsetBy: selection.lowerBound)
-                let upper = text.index(lower, offsetBy: selection.count)
-                range = lower..<upper
-            }
-            let prefix = String(text.unicodeScalars[..<range.lowerBound]) + replacement
-            text = prefix + String(text.unicodeScalars[range.upperBound...])
-            cells = TerminalTextCells(text)
-            insertionByteOffset = prefix.utf8.count
-            caret = prefix.count
-            anchor = caret
-            draft?.wrappedValue = text
+        private func publishEdit() {
+            cells = TerminalTextCells(selection.text)
+            draft?.wrappedValue = selection.text
             revealCaret()
             layer.invalidate()
         }
@@ -119,19 +110,16 @@ public struct TextField: View, PrimitiveView {
         override func handleEvent(_ char: Character) {
             switch char {
             case "\n":
-                insertionByteOffset = nil
-                action(text)
+                selection.endInsertion()
+                action(selection.text)
                 guard draft == nil else { return }
-                anchor = 0
-                caret = text.count
-                replaceSelection(with: "")
+                selection = TerminalTextSelection()
             case ASCII.DEL:
-                insertionByteOffset = nil
-                if selection.isEmpty { anchor = max(0, caret - 1) }
-                replaceSelection(with: "")
+                selection.deleteBackward()
             default:
-                replaceSelection(with: String(char))
+                selection.replaceSelection(with: String(char))
             }
+            publishEdit()
         }
 
         override func handlePaste(_ value: String) {
@@ -141,39 +129,62 @@ public struct TextField: View, PrimitiveView {
                 if character.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) { return "" }
                 return String(character)
             }.joined()
-            replaceSelection(with: replacement)
+            selection.replaceSelection(with: replacement)
+            publishEdit()
         }
 
         override func addPointerRegions(to layout: inout ControlPointerLayout, frame: TerminalFrame, clip: TerminalFrame) {
-            layout.map.add(ControlPointerTarget(control: self), in: clip)
+            clippedGlyphCells = layout.clippedGlyphCells
+            layout.map.add(ControlPointerTarget(control: self, identity: draftRevision), in: clip)
         }
 
-        override func cancelPointer() { lastPointerColumn = nil }
+        override func cancelPointer() {
+            lastPointer = nil
+            clickBeforeScroll = nil
+        }
 
-        override func handlePointer(_ gesture: TerminalPointerGesture<ControlPointerTarget>, at point: TerminalPoint, origin: TerminalPoint) {
+        private func insertionOffset(at column: Int, width: Int) -> Int {
+            if column < 0 { return max(0, cells.insertionOffset(atColumn: firstColumn) - 1) }
+            if column >= width {
+                let edge = cells.insertionOffset(atColumn: firstColumn + width)
+                return max(edge, min(cells.characters.count, selection.caret + 1))
+            }
+            return cells.insertionOffset(atColumn: firstColumn + column)
+        }
+
+        override func handlePointer(_ gesture: TerminalPointerGesture<ControlPointerTarget>, clickCount: Int?,
+                                    at point: TerminalPoint, origin: TerminalPoint) {
             let column = point.relative(to: origin).column
             let width = layer.frame.size.width.intValue
-            // Outside the left edge, extend by a whole Character even if its last cell is wide.
-            let offset = column < 0
-                ? max(0, cells.insertionOffset(atColumn: firstColumn) - 1)
-                : cells.insertionOffset(atColumn: firstColumn + min(column, width))
+            let offset = insertionOffset(at: column, width: width)
+            let visible = (0..<width).contains(column) && !clippedGlyphCells.contains(point)
+            let character = visible ? cells.characterOffset(atColumn: firstColumn + column) : nil
+            let hit = PointerHit(point: point, origin: origin, firstColumn: firstColumn, character: character)
             switch gesture {
             case .press:
-                insertionByteOffset = nil
                 root.window?.focus(self)
-                anchor = offset
-                lastPointerColumn = point.column
+                selection.placeCaret(at: offset)
+                lastPointer = hit
             case .drag:
-                guard point.column != lastPointerColumn || !(0..<width).contains(column) else { return }
-                lastPointerColumn = point.column
+                guard point.column != lastPointer?.point.column || !(0..<width).contains(column) else { return }
+                selection.extend(to: offset)
+                lastPointer = hit
             case .release:
                 // Revealing the caret can move the viewport underneath a stationary pointer.
-                let previous = lastPointerColumn
-                lastPointerColumn = nil
-                guard point.column != previous else { return }
+                let stationary = point.column == lastPointer?.point.column
+                let released = stationary ? lastPointer ?? hit : hit
+                lastPointer = nil
+                let first = clickBeforeScroll
+                clickBeforeScroll = clickCount == 1 && released.firstColumn != firstColumn ? released : nil
+                let word = first?.point == point && first?.origin == origin ? first?.character : released.character
+                if clickCount == 2, let word {
+                    selection.selectWord(at: word)
+                } else if !stationary {
+                    if clickCount == nil { selection.extend(to: offset) }
+                    else { selection.placeCaret(at: offset) }
+                } else { return }
             case .wheel: return
             }
-            caret = offset
             revealCaret()
             layer.invalidate()
         }
@@ -181,14 +192,15 @@ public struct TextField: View, PrimitiveView {
         override func cell(at position: Position) -> Cell? {
             guard position.line == 0 else { return nil }
             let column = position.column.intValue + firstColumn
-            let display = text.isEmpty ? placeholder : cells
+            let empty = selection.text.isEmpty
+            let display = empty ? placeholder : cells
             let glyph = display.glyph(at: column)
-            let atCaret = column == cells.column(atCharacterOffset: caret) ||
-                (glyph?.continuation == true && glyph?.index == caret)
+            let atCaret = column == cells.column(atCharacterOffset: selection.caret) ||
+                (glyph?.continuation == true && glyph?.index == selection.caret)
             return Cell(char: glyph?.character ?? " ", isContinuation: glyph?.continuation ?? false,
-                        foregroundColor: text.isEmpty ? placeholderColor : .default,
+                        foregroundColor: empty ? placeholderColor : .default,
                         attributes: CellAttributes(underline: isFirstResponder && atCaret,
-                                                   inverted: isFirstResponder && !text.isEmpty && glyph.map { selection.contains($0.index) } == true))
+                                                   inverted: isFirstResponder && !empty && glyph.map { selection.range.contains($0.index) } == true))
         }
 
         override var selectable: Bool { true }
@@ -200,7 +212,7 @@ public struct TextField: View, PrimitiveView {
 
         override func resignFirstResponder() {
             super.resignFirstResponder()
-            insertionByteOffset = nil
+            selection.endInsertion()
             layer.invalidate()
         }
     }

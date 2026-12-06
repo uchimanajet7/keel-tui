@@ -12,6 +12,102 @@ final class ApplicationMouseTests: XCTestCase {
         report(column, line) + report(column, line, release: true)
     }
 
+    // A full field repaint emits one glyph per Character, skipping wide-glyph continuation cells.
+    private func highlightedOffsets(in writes: [String]) -> [Int] {
+        var inverted = false, offset = 0, selected: [Int] = []
+        for write in writes {
+            switch write {
+            case "\u{1b}[7m": inverted = true
+            case "\u{1b}[27m": inverted = false
+            default:
+                guard !write.hasPrefix("\u{1b}") else { continue }
+                if inverted { selected.append(offset) }
+                offset += write.count
+            }
+        }
+        return selected
+    }
+
+    func testDoubleClickSelectsThenOpensTheRedrawnStopOnce() {
+        struct Stops: View {
+            @State var selected = ""
+            @State var stop = "Pier"
+            @State var route = "Harbor"
+            @State var visible = true
+            let select: (String) -> Void
+            let open: (String) -> Void
+
+            var body: some View {
+                let selectionAtDraw = selected
+                return VStack {
+                    if visible {
+                        Button(stop) { selected = stop; select(stop) }
+                            .onDoubleClick(id: stop, in: route) { open(selectionAtDraw) }
+                    }
+                }
+            }
+        }
+        var selected: [String] = [], opened: [String] = []
+        let stops = Stops(select: { selected.append($0) }, open: { opened.append($0) })
+        let app = Application(rootView: stops, runLoopType: .dispatch, mouseMode: .buttonMotion,
+                              interaction: .init(clickInterval: .milliseconds(400)), write: { _ in })
+        app.display(size: Size(width: 12, height: 2))
+        let start = ContinuousClock.now
+        func send(_ bytes: String, _ ms: Int) {
+            app.receive(Data(bytes.utf8), receivedAt: start + .milliseconds(ms))
+        }
+        send(click(0, 0), 0)
+        XCTAssertEqual(selected, ["Pier"])
+        XCTAssertTrue(opened.isEmpty)
+        send(click(1, 0) + click(1, 0), 400)
+        XCTAssertEqual(selected, ["Pier"])
+        XCTAssertEqual(opened, ["Pier"])
+        send(click(1, 0), 801)
+        stops.stop = "Ferry"
+        send(click(1, 0), 810)
+        stops.route = "Another route"
+        send(click(1, 0), 820)
+        XCTAssertEqual(selected, ["Pier", "Pier", "Ferry", "Ferry"])
+        XCTAssertEqual(opened, ["Pier"])
+        send(click(1, 0) + " \r", 830)
+        XCTAssertEqual(opened, ["Pier", "Ferry"])
+        XCTAssertEqual(selected.suffix(2), ["Ferry", "Ferry"])
+        send(click(1, 0), 850)
+        stops.visible = false
+        send("", 860)
+        stops.visible = true
+        send(click(1, 0), 870)
+        app.display(size: Size(width: 13, height: 2))
+        send(click(1, 0), 880)
+        XCTAssertEqual(opened, ["Pier", "Ferry"])
+        XCTAssertEqual(selected.count, 9)
+    }
+
+    func testDeclarativeClickInterruptionsCannotOpenARow() {
+        let press = report(1, 0), release = report(1, 0, release: true)
+        let interruptions = [
+            report(1, 0, 65), "\t", "\u{1b}[200~x\u{1b}[201~",
+            click(15, 0), press + report(15, 0, release: true),
+            press + report(2, 0, 32) + release,
+            report(1, 0, 1) + report(1, 0, 1, release: true),
+            report(1, 0, 2) + report(1, 0, 2, release: true),
+            report(1, 0, 4) + report(1, 0, 4, release: true),
+            click(9, 0), click(1, 1),
+        ]
+        for interruption in interruptions {
+            var opened = 0
+            let rows = VStack {
+                Button("Harbor walk") {}.onDoubleClick(id: 1, in: "stops") { opened += 1 }
+                Button("Tide clock") {}.onDoubleClick(id: 2, in: "stops") { opened += 1 }
+            }
+            let app = Application(rootView: rows, runLoopType: .dispatch, mouseMode: .buttonMotion,
+                                  interaction: .init(clickInterval: .seconds(1)), write: { _ in })
+            app.display(size: Size(width: 20, height: 2))
+            app.receive(Data((press + release + interruption + press + release).utf8))
+            XCTAssertEqual(opened, 0, interruption.debugDescription)
+        }
+    }
+
     func testRedrawnButtonUsesLatestActionAndRejectsReplacementsAndOutsideRelease() {
         struct Buttons: View {
             @State var revision = 0
@@ -313,6 +409,109 @@ final class ApplicationMouseTests: XCTestCase {
         XCTAssertEqual(values, ["A海B", "AB", "A海 [<0;3;2MB", ""])
     }
 
+    func testDoubleClickedFieldAndCustomEditorSelectAndEditTheSameCharacters() {
+        let words = "Cafe\u{301} 日本 👩‍💻!  Z"
+        let paste = "\u{1b}[200~海\n\u{1b}[<0;1;1M\u{1b}[201~"
+        let cases: [(String, Int, Range<Int>, String)] = [
+            (words, 0, 0..<4, "X"), (words, 3, 0..<4, "é"),
+            (words, 8, 5..<7, "\u{7f}"), (words, 11, 8..<9, paste),
+            (words, 12, 9..<10, "X"), (words, 14, 11..<12, "X"),
+            (words, 16, 13..<13, "X"), ("", 0, 0..<0, "X"),
+        ]
+        for (text, column, expected, edit) in cases {
+            var draft = text, submissions: [String] = [], writes: [String] = []
+            let field = TextField(text: Binding(get: { draft }, set: { draft = $0 })) { submissions.append(draft) }
+            let app = Application(rootView: field, runLoopType: .dispatch, mouseMode: .buttonMotion,
+                                  interaction: .init(clickInterval: .milliseconds(300)), write: { writes.append($0) })
+            let size = Size(width: 24, height: 1)
+            app.display(size: size)
+
+            var custom = TerminalTextSelection(text)
+            var decoder = TerminalInputDecoder()
+            var pointer = TerminalPointerInteraction<Int>(clickInterval: .milliseconds(300))
+            var map = TerminalHitMap<Int>()
+            map.add(1, in: .init(column: 0, line: 0, width: 24, height: 1))
+            pointer.update(map)
+            let start = ContinuousClock.now
+            for ms in [0, 300] {
+                let time = start + .milliseconds(ms)
+                for byte in click(column, 0).utf8 {
+                    let data = Data([byte])
+                    app.receive(data, receivedAt: time)
+                    for case .pointer(let report) in decoder.parse(data: data) {
+                        guard let result = pointer.handle(report, receivedAt: time) else { continue }
+                        let cells = TerminalTextCells(custom.text)
+                        let x = report.position.column
+                        if case .press = result.gesture { custom.placeCaret(at: cells.insertionOffset(atColumn: x)) }
+                        if result.clickCount == 2, let hit = cells.characterOffset(atColumn: x) { custom.selectWord(at: hit) }
+                    }
+                }
+            }
+            XCTAssertEqual(custom.range, expected)
+            writes.removeAll()
+            app.display(size: size)
+            XCTAssertEqual(highlightedOffsets(in: writes), Array(custom.range), "Painted selection at column \(column)")
+            for byte in edit.utf8 { app.receive(Data([byte])) }
+            switch edit {
+            case "\u{7f}": custom.deleteBackward()
+            case paste: custom.replaceSelection(with: "海 [<0;1;1M")
+            default: custom.replaceSelection(with: edit)
+            }
+            XCTAssertTrue(draft.utf8.elementsEqual(custom.text.utf8))
+            XCTAssertTrue(submissions.isEmpty)
+            app.receive(Data([13]))
+            XCTAssertEqual(submissions, [custom.text])
+        }
+    }
+
+    func testDragReversalAndFinalReleaseMatchCustomEditor() {
+        var draft = "A日本e\u{301}👩‍💻Z", writes: [String] = []
+        var custom = TerminalTextSelection(draft)
+        let cells = TerminalTextCells(draft)
+        let field = TextField(text: Binding(get: { draft }, set: { draft = $0 }), onSubmit: {})
+        let app = Application(rootView: field, runLoopType: .dispatch, mouseMode: .buttonMotion, write: { writes.append($0) })
+        let size = Size(width: 16, height: 1)
+        app.display(size: size)
+        let events = report(5, 0) + report(8, 0, 32) + report(4, 0, 32) + report(2, 0, release: true)
+        app.receive(Data(events.utf8))
+        custom.placeCaret(at: cells.insertionOffset(atColumn: 5))
+        for x in [8, 4, 2] { custom.extend(to: cells.insertionOffset(atColumn: x)) }
+        XCTAssertEqual(custom.range, 2..<3)
+        XCTAssertGreaterThan(custom.anchor, custom.caret)
+        writes.removeAll()
+        app.display(size: size)
+        XCTAssertEqual(highlightedOffsets(in: writes), Array(custom.range))
+        app.receive(Data([0x7f]))
+        custom.deleteBackward()
+        XCTAssertEqual(draft, custom.text)
+        XCTAssertEqual(draft, "A日e\u{301}👩‍💻Z")
+    }
+
+    func testReplacingABoundDraftInvalidatesTheSelectionAndPendingClick() {
+        struct Editor: View {
+            @State var draft = "Ferry pier"
+            var body: some View { TextField(text: $draft, onSubmit: {}) }
+        }
+        let editor = Editor()
+        let app = Application(rootView: editor, runLoopType: .dispatch, mouseMode: .buttonMotion,
+                              interaction: .init(clickInterval: .seconds(1)), write: { _ in })
+        app.display(size: Size(width: 18, height: 1))
+        let time = ContinuousClock.now
+        func send(_ bytes: String) { app.receive(Data(bytes.utf8), receivedAt: time) }
+        send(click(1, 0) + click(1, 0))
+        editor.draft = "港"
+        send("!")
+        XCTAssertEqual(editor.draft, "港!")
+        send(click(0, 0))
+        editor.draft = "NEW"
+        send(click(0, 0) + "x")
+        XCTAssertEqual(editor.draft, "xNEW")
+        send(report(0, 0))
+        editor.draft = "桜橋"
+        send(report(0, 0, release: true) + "!")
+        XCTAssertEqual(editor.draft, "桜橋!")
+    }
+
     func testFocusedStripeLabelKeepsItsSwatchAndMarksTheText() throws {
         let view = Button(focusStyle: .underline, action: {}) {
             VStack {
@@ -414,6 +613,43 @@ final class ApplicationMouseTests: XCTestCase {
             app.receive(Data((report(3, 0) + report(3, 0, 32) + report(3, 0, release: true) + edit).utf8))
             XCTAssertEqual(draft, expected)
         }
+    }
+
+    func testDoubleClickKeepsASelectedWideGlyphVisibleInATwoCellField() {
+        for column in [0, 1] {
+            var draft = "海", inverted = false, highlighted: [String] = []
+            let field = TextField(text: Binding(get: { draft }, set: { draft = $0 }), onSubmit: {})
+            let app = Application(rootView: field, runLoopType: .dispatch, mouseMode: .buttonMotion,
+                                  interaction: .init(clickInterval: .seconds(1))) { write in
+                switch write {
+                case "\u{1b}[7m": inverted = true
+                case "\u{1b}[27m": inverted = false
+                default: if inverted && !write.hasPrefix("\u{1b}") { highlighted.append(write) }
+                }
+            }
+            app.display(size: Size(width: 8, height: 1))
+            app.receive(Data(click(0, 0).utf8))
+            let size = Size(width: 2, height: 1)
+            app.display(size: size)
+            app.receive(Data((click(column, 0) + click(column, 0)).utf8), receivedAt: .now)
+            highlighted.removeAll()
+            app.display(size: size)
+            XCTAssertEqual(highlighted, ["海"])
+            app.receive(Data("港".utf8))
+            XCTAssertEqual(draft, "港")
+        }
+    }
+
+    func testClippedWideGlyphCannotSelectAnInvisibleWord() {
+        var draft = "A日本"
+        let field = TextField(text: Binding(get: { draft }, set: { draft = $0 }), onSubmit: {})
+        let app = Application(rootView: field, runLoopType: .dispatch, mouseMode: .buttonMotion,
+                              interaction: .init(clickInterval: .seconds(1)), write: { _ in })
+        app.display(size: Size(width: 8, height: 1))
+        app.receive(Data(click(0, 0).utf8))
+        app.display(size: Size(width: 2, height: 1))
+        app.receive(Data((click(1, 0) + click(1, 0) + "X").utf8))
+        XCTAssertEqual(draft, "AX日本")
     }
 
     func testStationaryReleaseKeepsThePressWhenTheFieldMoves() {
@@ -550,6 +786,27 @@ final class ApplicationMouseTests: XCTestCase {
         XCTAssertEqual(choices.last, 15)
     }
 
+    func testThumbFinalReleaseOverRowsScrollsWithoutActivatingBehindIt() {
+        var selected: [Int] = [], opened: [Int] = []
+        let rows = ScrollView(scrollbar: .init(gutter: .stable)) {
+            ForEach(0..<20, id: \.self) { index in
+                Button("Row \(index)") { selected.append(index) }
+                    .onDoubleClick(id: index, in: "list") { opened.append(index) }
+            }
+        }
+        let app = Application(rootView: rows, runLoopType: .dispatch, mouseMode: .buttonMotion,
+                              interaction: .init(clickInterval: .seconds(1)), write: { _ in })
+        app.display(size: Size(width: 10, height: 6))
+        let drag = report(9, 1) + report(9, 2, 32) + report(2, 5, release: true)
+        let time = ContinuousClock.now
+        app.receive(Data(drag.utf8), receivedAt: time)
+        XCTAssertTrue(selected.isEmpty)
+        XCTAssertTrue(opened.isEmpty)
+        app.receive(Data(click(2, 0).utf8), receivedAt: time)
+        XCTAssertEqual(selected, [14])
+        XCTAssertTrue(opened.isEmpty)
+    }
+
     func testNestedScrollWithNonSelectableContentConsumesOneWheelReport() throws {
         let node = Node(view: ScrollView {
             ScrollView {
@@ -568,7 +825,7 @@ final class ApplicationMouseTests: XCTestCase {
         let wheel = try XCTUnwrap(input.handle(.init(.wheel(.down), at: point)))
         XCTAssertFalse(wheel.target.control === control)
         let origin = try XCTUnwrap(layout.origins[ObjectIdentifier(wheel.target.control)])
-        wheel.target.control.handlePointer(wheel, at: point, origin: origin)
+        wheel.target.control.handlePointer(wheel, clickCount: nil, at: point, origin: origin)
         control.layout(size: Size(width: 14, height: 5))
         XCTAssertEqual(control.layer.cell(at: Position(column: 6, line: 0))?.char, "1")
         XCTAssertEqual(control.layer.cell(at: Position(column: 6, line: 3))?.char, "0")

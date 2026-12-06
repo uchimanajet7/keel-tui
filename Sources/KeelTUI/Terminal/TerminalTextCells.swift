@@ -18,6 +18,11 @@ public struct TerminalTextCells {
 
     public var width: Int { offsets.count }
 
+    /// The pointed Character on either cell of a wide glyph, or nil outside the text.
+    public func characterOffset(atColumn column: Int) -> Int? {
+        offsets.indices.contains(column) ? offsets[column] : nil
+    }
+
     /// Clamp to a Character boundary. The trailing cell of a wide character selects its end.
     public func insertionOffset(atColumn column: Int) -> Int {
         guard column >= 0 else { return 0 }

@@ -231,6 +231,7 @@ This layout example prints `? Show help` at 40 columns and `? Help` at 9, follow
 - ``TerminalScrollTarget``
 - ``TerminalScrollbarDrag``
 - ``TerminalTextCells``
+- ``TerminalTextSelection``
 - ``TerminalWrappedLine``
 - ``TerminalTextHit``
 - ``TerminalBindingAction``

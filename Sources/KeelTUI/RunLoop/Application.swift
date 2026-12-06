@@ -13,7 +13,7 @@ public class Application {
     private let runLoopType: RunLoopType
     private let mouseMode: TerminalMouseMode
     private var decoder = TerminalInputDecoder()
-    private var interaction = TerminalPointerInteraction<ControlPointerTarget>()
+    private var interaction: TerminalPointerInteraction<ControlPointerTarget>
     private var pointerLayout = ControlPointerLayout()
     private var invalidatedNodes: [Node] = []
     private var updateScheduled = false
@@ -31,9 +31,11 @@ public class Application {
     }
 
     init<I: View>(rootView: I, runLoopType: RunLoopType, mouseMode: TerminalMouseMode,
+                  interaction: TerminalPointerInteraction<ControlPointerTarget> = .init(),
                   write: @escaping (String) -> Void) {
         self.runLoopType = runLoopType
         self.mouseMode = mouseMode
+        self.interaction = interaction
         node = Node(view: VStack(content: rootView).view)
         node.build()
         control = node.control!
@@ -114,28 +116,32 @@ public class Application {
         update()
     }
 
-    func receive(_ data: Data, terminalSize: Size? = nil) {
+    func receive(_ data: Data, terminalSize: Size? = nil, receivedAt time: ContinuousClock.Instant = .now) {
         // The read source and SIGWINCH can become ready on the same run-loop turn.
         let resized = terminalSize.map { $0 != window.layer.frame.size } ?? false
         if resized, let terminalSize { display(size: terminalSize) }
         if updateScheduled { update() }
         for event in decoder.parse(data: data) {
             switch event {
-            case .key(let key): handle(key)
-            case .paste(let text): window.firstResponder?.handlePaste(text)
-            case .pointer(let event): if !resized { handle(event) }
+            case .key(let key):
+                interaction.interruptClicks()
+                handle(key)
+            case .paste(let text):
+                interaction.interruptClicks()
+                window.firstResponder?.handlePaste(text)
+            case .pointer(let event): if !resized { handle(event, receivedAt: time) }
             }
             // A single read may contain another click after an action changed the tree.
             if updateScheduled { update() }
         }
     }
 
-    private func handle(_ event: TerminalPointerEvent) {
+    private func handle(_ event: TerminalPointerEvent, receivedAt time: ContinuousClock.Instant) {
         guard mouseMode != .disabled else { return }
         if case .press(.primary) = event.kind { interaction.captured?.control.cancelPointer() }
-        guard let gesture = interaction.handle(event) else { return }
-        let target = gesture.target
-        if case .release(_, inside: true) = gesture, target.control.selectable {
+        guard let result = interaction.handle(event, receivedAt: time) else { return }
+        let target = result.gesture.target
+        if case .release(_, inside: true) = result.gesture, target.control.selectable {
             window.focus(target.control)
             // Acquiring focus can run a hover callback that changes or removes the button.
             if updateScheduled { update() }
@@ -144,7 +150,7 @@ public class Application {
             guard interaction.map.allowsCapture(target, in: nil) else { return }
         }
         if let origin = pointerLayout.origins[ObjectIdentifier(target.control)] {
-            target.control.handlePointer(gesture, at: event.position, origin: origin)
+            target.control.handlePointer(result.gesture, clickCount: result.clickCount, at: event.position, origin: origin)
         }
     }
 

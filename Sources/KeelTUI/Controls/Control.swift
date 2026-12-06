@@ -109,7 +109,8 @@ class Control: LayerDrawing {
 
     func addPointerRegions(to layout: inout ControlPointerLayout, frame: TerminalFrame, clip: TerminalFrame) {}
 
-    func handlePointer(_ gesture: TerminalPointerGesture<ControlPointerTarget>, at point: TerminalPoint, origin: TerminalPoint) {}
+    func handlePointer(_ gesture: TerminalPointerGesture<ControlPointerTarget>, clickCount: Int?,
+                       at point: TerminalPoint, origin: TerminalPoint) {}
 
     func becomeFirstResponder() {
         scroll(to: .zero)

@@ -1,3 +1,5 @@
+import AppKit
+
 /// A display region in paint order. An ID identifies the same logical target across redraws.
 public struct TerminalHitMap<ID: Hashable> {
     public enum Input { case primary, wheel, both }
@@ -67,12 +69,32 @@ public enum TerminalPointerGesture<ID: Hashable>: Equatable {
 
 /// Retain one interaction per input stream and replace its map after each drawing.
 public struct TerminalPointerInteraction<ID: Hashable> {
+    private struct Click {
+        let id: ID
+        let scope: ID?
+        let release: TerminalPointerEvent
+        let time: ContinuousClock.Instant
+        let count: Int
+    }
+
     public private(set) var map = TerminalHitMap<ID>()
     public private(set) var captured: ID?
     private var capturedScope: ID?
     private var terminalSize: TerminalSize?
+    private let clickInterval: Duration
+    private var clickPress: TerminalPointerEvent?
+    private var lastClick: Click?
 
-    public init() {}
+    /// Use the macOS double-click interval, or 500 ms when the setting is unavailable.
+    public init() {
+        let interval = NSEvent.doubleClickInterval
+        self.init(clickInterval: interval > 0 && interval.isFinite ? .seconds(interval) : .milliseconds(500))
+    }
+
+    /// Set the maximum inclusive interval between consecutive releases.
+    public init(clickInterval: Duration) {
+        self.clickInterval = max(.zero, clickInterval)
+    }
 
     /// Install a painted map and cancel an old press if the physical terminal changed size.
     /// Pass the full terminal dimensions, including when the canvas occupies only part of it.
@@ -85,6 +107,8 @@ public struct TerminalPointerInteraction<ID: Hashable> {
     public mutating func update(_ map: TerminalHitMap<ID>) {
         if self.map.exclusiveScope != map.exclusiveScope || captured.map({ !map.allowsCapture($0, in: capturedScope) }) == true {
             cancel()
+        } else if let lastClick, !map.allowsCapture(lastClick.id, in: lastClick.scope) {
+            interruptClicks()
         }
         self.map = map
     }
@@ -93,9 +117,60 @@ public struct TerminalPointerInteraction<ID: Hashable> {
     public mutating func cancel() {
         captured = nil
         capturedScope = nil
+        interruptClicks()
     }
 
+    /// Discard the click series on a key or paste. An active control still receives its drag and release.
+    public mutating func interruptClicks() {
+        clickPress = nil
+        lastClick = nil
+    }
+
+    /// Route a capture gesture. Use the timestamped overload for every report when counting clicks.
     public mutating func handle(_ event: TerminalPointerEvent) -> TerminalPointerGesture<ID>? {
+        interruptClicks()
+        return capture(event)
+    }
+
+    /// Route a report and count qualifying primary releases for the same target and scope.
+    /// Supply the monotonic receipt time of its input batch. Only a completed click has a count.
+    public mutating func handle(_ event: TerminalPointerEvent, receivedAt time: ContinuousClock.Instant)
+        -> (gesture: TerminalPointerGesture<ID>, clickCount: Int?)? {
+        let replacingPress = captured != nil
+        let gesture = capture(event)
+        var count: Int?
+        switch (event.kind, gesture) {
+        case (.press(.primary), .press(let id)):
+            if replacingPress || lastClick?.id != id || lastClick?.scope != capturedScope ||
+                lastClick?.release.modifiers != event.modifiers {
+                interruptClicks()
+            }
+            clickPress = event
+        case (.release(.primary), .release(let id, inside: true)):
+            guard let press = clickPress, press.modifiers == event.modifiers,
+                  event.position.isWithinOneCell(of: press.position) else {
+                interruptClicks()
+                return (.release(id, inside: true), nil)
+            }
+            var next = 1
+            if let lastClick, time >= lastClick.time, time - lastClick.time <= clickInterval,
+               event.position.isWithinOneCell(of: lastClick.release.position) {
+                next = lastClick.count + 1
+            }
+            lastClick = Click(id: id, scope: map.scope(at: event.position), release: event, time: time, count: next)
+            clickPress = nil
+            count = next
+        case (.move(nil), _):
+            if let modifiers = clickPress?.modifiers ?? lastClick?.release.modifiers, modifiers != event.modifiers {
+                interruptClicks()
+            }
+        default:
+            interruptClicks()
+        }
+        return gesture.map { ($0, count) }
+    }
+
+    private mutating func capture(_ event: TerminalPointerEvent) -> TerminalPointerGesture<ID>? {
         switch event.kind {
         case .press(.primary):
             captured = map.target(at: event.position)
@@ -104,7 +179,10 @@ public struct TerminalPointerInteraction<ID: Hashable> {
         case .move(.primary):
             return captured.map { .drag($0) }
         case .release(.primary):
-            defer { cancel() }
+            defer {
+                captured = nil
+                capturedScope = nil
+            }
             let sameScope = capturedScope == map.scope(at: event.position)
             return captured.map { .release($0, inside: sameScope && map.target(at: event.position) == $0) }
         case .wheel(let direction):
@@ -112,6 +190,13 @@ public struct TerminalPointerInteraction<ID: Hashable> {
         default:
             return nil
         }
+    }
+}
+
+private extension TerminalPoint {
+    func isWithinOneCell(of other: Self) -> Bool {
+        let delta = relative(to: other)
+        return (-1...1).contains(delta.column) && (-1...1).contains(delta.line)
     }
 }
 

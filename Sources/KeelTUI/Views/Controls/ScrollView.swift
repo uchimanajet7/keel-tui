@@ -100,7 +100,8 @@ public struct ScrollView<Content: View>: View, PrimitiveView {
             }
         }
 
-        override func handlePointer(_ gesture: TerminalPointerGesture<ControlPointerTarget>, at screenPoint: TerminalPoint, origin: TerminalPoint) {
+        override func handlePointer(_ gesture: TerminalPointerGesture<ControlPointerTarget>, clickCount: Int?,
+                                    at screenPoint: TerminalPoint, origin: TerminalPoint) {
             guard let layout = indicatorControl.scrollLayout else { return }
             let point = screenPoint.relative(to: origin)
             switch gesture {

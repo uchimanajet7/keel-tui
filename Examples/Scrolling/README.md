@@ -11,7 +11,9 @@ The left pane opens on the harbor walk. The list on the right visits 60 differen
 
 ![Harbor walking notes beside the list of stops, with Ferry landing marked across the row and Copy text in the footer](screenshot.png)
 
-Click anywhere on a list row to select that stop. The `›` and the full-width band show the selected item. To **copy part of the text**, click **Copy text** or press `c`, drag over the letters you want, and press **Cmd+C**. The terminal highlights your range. Press **Esc** to resume browsing at the same position. This also works in the table, the routes modal, and Help.
+Try **Tide clock** in the right-hand list. One click selects the stop and moves the `›` and highlight to its row. Double-click the row to open **Stop details**. Tide clock is stop 3 of 5 on the Harbor walk. Press **Esc** or click **Close details** to return to the same row and scroll position. The table (`2`) supports the same gesture in either column.
+
+To **copy part of the text**, click **Copy text** or press `c`, drag over the letters you want, and press **Cmd+C**. The terminal highlights your range. Press **Esc** to resume browsing at the same position. This also works in the table, the routes modal, stop details, and Help.
 
 Press `2` for a table of stops by walk and a modal with each route in walking order. Press `1` to return. `Tab` selects the input pane. Click a colored footer action or its shortcut. Help (`?`) lists the mouse and keyboard controls.
 
@@ -35,6 +37,7 @@ spacing; it remains bounded by its pane area.
 | Click an arrow or the track | Move one row or one viewport in the indicated direction. The spacing column stays inactive. |
 | Drag a thumb | Move that viewport while holding the original grab point, including outside the bar. Release to end the drag. |
 | Click a list row or table cell | Select that item and focus its pane. The fixed table header and gaps have no item action. |
+| Double-click a row, or press Enter with the list or table focused | Open the stop's name, walk, position on the route, and walking notes. Esc or Close details returns to the selected row. |
 | Copy text or c | Pause mouse reporting. The row band disappears and the terminal can select a range of letters. Cmd+C copies the range. Esc restores the previous view, focus and selected item. |
 | Tab | Switch the input pane. Scrollbars remain visible in both panes. |
 | Up/Down or j/k | Move text/modal by a display row; move list/table selection and reveal that item. |
@@ -57,6 +60,6 @@ at the bottom. Press `2`, `Tab` to select the table, and
 `End`, `s` to compare its selected row and fixed header. Press `Tab`, `Home`, then
 `Page Down` to scroll the modal; use `s` again to compare wrapping. Press `q` to exit.
 
-From the repository root, `swift test --package-path Examples/Scrolling` checks
-wheel bursts, direction changes, clicks immediately after scrolling, and switching between browsing and terminal text selection.
+From the repository root, `swift run --package-path Examples/Scrolling` starts the sample.
+`swift test --package-path Examples/Scrolling` checks wheel bursts, direction changes, clicks immediately after scrolling, opening and closing stop details, and switching between browsing and terminal text selection.
 `swift test` runs the library's range, geometry, snapshot and terminal input checks.

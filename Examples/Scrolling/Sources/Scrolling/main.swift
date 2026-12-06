@@ -8,11 +8,11 @@ final class ScrollingExample {
     private var text = TerminalTextViewport(lines: Walk.guide.flatMap { walk in
         [walk.name, walk.note, walk.stops.joined(separator: " → "), ""]
     })
-    private var list = TerminalSelectableList(rows: Walk.guide.flatMap(\.stops))
+    private var list = TerminalSelectableList(rows: Walk.stopsByRow.map(\.name))
     private var table = TerminalTable(
         columns: [TerminalTableColumn(header: "Stop", width: 38), TerminalTableColumn(header: "Walk", width: 60)],
-        rows: Walk.guide.flatMap { walk in
-            walk.stops.map { TerminalTableRow(cells: [TerminalTableCell($0), TerminalTableCell(walk.name)]) }
+        rows: Walk.stopsByRow.map { stop in
+            TerminalTableRow(cells: [TerminalTableCell(stop.name), TerminalTableCell(stop.walk.name)])
         },
         selectedRowIndex: 0
     )
@@ -25,11 +25,11 @@ final class ScrollingExample {
     private var showsTableAndModal = false
     private var focusesRight = false
     private var tableOffset = 0
-    private var showsHelp = false
+    private var overlay: (pane: Pane, modal: TerminalModal)?
     private var escapeTimeout: DispatchWorkItem?
-    private var help = TerminalModal(title: "Scrolling help", lines: [
+    private static let help = TerminalModal(title: "Scrolling help", lines: [
         "Wheel over a pane to browse. Click text to focus it.",
-        "Click a list row or table cell to select it. The › beside an item marks the selected row.",
+        "Click a list row or table cell to select it. Double-click the row or press Enter to open its stop details. Press Esc to return.",
         "To copy text, click Copy text or press c. Drag across the letters, press Cmd+C, then press Esc to return.",
         "Click a scrollbar arrow for one row or the track for a page. Drag the thumb to browse.",
         "1  Text/List    2  Table/Modal    s  Toggle spacing 0/1",
@@ -37,7 +37,7 @@ final class ScrollingExample {
         "u/d  Browse one page. g/G  Browse to either end without changing the selected row.",
         "Esc or ?  Close help. q  Quit."
     ], minimumWidth: 2)
-    private enum Pane: Hashable { case text, list, table, modal, help }
+    private enum Pane: String { case text, list, table, modal, help, details }
     private enum Command: String { case text, table, spacing, copyText, help, close, quit }
     private enum Target: Hashable {
         case scroll(Pane, TerminalScrollTarget)
@@ -51,6 +51,7 @@ final class ScrollingExample {
     private var layouts: [Pane: TerminalScrollLayout] = [:]
     private var pendingOffsets: [Pane: Int] = [:]
     private var scrollFrameScheduled = false
+    private let scheduleScrollFrame: (@escaping @MainActor () -> Void) -> Void
     private var drag: TerminalScrollbarDrag?
     private var readSource: DispatchSourceRead?
     private var resizeSource: DispatchSourceSignal?
@@ -62,11 +63,22 @@ final class ScrollingExample {
     private var size = TerminalSize(width: 0, height: 0)
     private let lifecycle: TerminalLifecycle
     private var isCopyingText: Bool { lifecycle.isActive && lifecycle.mouseMode == .disabled }
+    private var focusedPane: Pane {
+        showsTableAndModal ? (focusesRight ? .modal : .table) : (focusesRight ? .list : .text)
+    }
     private let output: (String) -> Void
 
+    convenience init(lifecycle: TerminalLifecycle = TerminalLifecycle(),
+                     output: @escaping (String) -> Void = { FileHandle.standardOutput.write(Data($0.utf8)) }) {
+        self.init(lifecycle: lifecycle, scheduleScrollFrame: { paint in
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(16), execute: paint)
+        }, output: output)
+    }
+
     init(lifecycle: TerminalLifecycle = TerminalLifecycle(),
-         output: @escaping (String) -> Void = { FileHandle.standardOutput.write(Data($0.utf8)) }) {
+         scheduleScrollFrame: @escaping (@escaping @MainActor () -> Void) -> Void, output: @escaping (String) -> Void) {
         self.lifecycle = lifecycle
+        self.scheduleScrollFrame = scheduleScrollFrame
         self.output = output
     }
 
@@ -102,15 +114,15 @@ final class ScrollingExample {
         dispatchMain()
     }
 
-    func receive(_ data: Data, terminalSize: TerminalSize? = nil) {
+    func receive(_ data: Data, terminalSize: TerminalSize? = nil, receivedAt time: ContinuousClock.Instant = .now) {
         let resized = terminalSize.map { $0 != size } ?? false
         if resized, let terminalSize { display(size: terminalSize) }
         escapeTimeout?.cancel()
         for event in decoder.parse(data: data) {
             switch event {
             case .key(let key): handle(key)
-            case .pointer(let pointer): if !resized { handle(pointer) }
-            case .paste: continue
+            case .pointer(let pointer): if !resized { handle(pointer, receivedAt: time) }
+            case .paste: interaction.interruptClicks()
             }
         }
         if decoder.hasPendingEscape {
@@ -124,6 +136,7 @@ final class ScrollingExample {
     }
 
     private func handle(_ key: TerminalKey) {
+        interaction.interruptClicks()
         switch key {
         case .character("q"), .ctrlC, .ctrlD: stop()
         default: break
@@ -142,17 +155,21 @@ final class ScrollingExample {
             perform(.copyText)
             return
         }
-        if showsHelp {
-            switch key {
-            case .escape, .character("?"): perform(.close)
-            default:
-                if let movement = movement(for: key) { browse(movement, in: .help) }
+        if let pane = overlay?.pane {
+            if key == .escape || (pane == .help && key == .character("?")) {
+                perform(.close)
+            } else if let movement = movement(for: key) {
+                browse(movement, in: pane)
             }
             return
         }
         switch key {
         case .tab:
             focusesRight.toggle()
+        case .enter where focusedPane == .list:
+            openDetails(at: list.selectedIndex)
+        case .enter where focusedPane == .table:
+            if let index = table.selectedRowIndex { openDetails(at: index) }
         case .character("1"): perform(.text)
         case .character("2"): perform(.table)
         case .character("s"): perform(.spacing)
@@ -187,12 +204,21 @@ final class ScrollingExample {
         case .copyText:
             let mode: TerminalMouseMode = isCopyingText ? .buttonMotion : .disabled
             guard lifecycle.setMouseMode(mode) else { stop(error: "Could not switch terminal mouse reporting.") }
-        case .help:
-            help.scrollOffset = 0
-            showsHelp = true
-        case .close: showsHelp = false
+        case .help: overlay = (.help, Self.help)
+        case .close: overlay = nil
         case .quit: stop()
         }
+    }
+
+    private func openDetails(at row: Int) {
+        let stop = Walk.stopsByRow[row]
+        cancelDrag()
+        overlay = (.details, TerminalModal(title: "Stop details", lines: [
+            stop.name,
+            "\(stop.walk.name) · Stop \(stop.index + 1) of \(stop.walk.stops.count)",
+            "",
+            stop.walk.note
+        ], minimumWidth: 2))
     }
 
     private func cancelDrag() {
@@ -200,15 +226,15 @@ final class ScrollingExample {
         drag = nil
     }
 
-    private func handle(_ pointer: TerminalPointerEvent) {
+    private func handle(_ pointer: TerminalPointerEvent, receivedAt time: ContinuousClock.Instant) {
         guard !isCopyingText else { return }
         // A click following a wheel report in the same read needs the new row and thumb geometry.
         switch pointer.kind {
         case .press(.primary), .release(.primary): drawPendingScroll()
         default: break
         }
-        guard let gesture = interaction.handle(pointer) else { return }
-        switch gesture {
+        guard let result = interaction.handle(pointer, receivedAt: time) else { return }
+        switch result.gesture {
         case .press(.scroll(let pane, .thumb)):
             if let layout = layouts[pane] { drag = TerminalScrollbarDrag(at: pointer.position, layout: layout) }
         case .drag(.scroll(let pane, .thumb)), .release(.scroll(let pane, .thumb), _):
@@ -225,9 +251,12 @@ final class ScrollingExample {
         case .release(.focus(let pane), inside: true):
             focusesRight = pane == .modal
             draw()
-        case .release(.row(let pane, let index), inside: true):
+        case .release(.row(let pane, let index), inside: true) where result.clickCount == 1:
             focusesRight = pane == .list
             if pane == .list { list.selectedIndex = index } else { table.selectedRowIndex = index }
+            draw()
+        case .release(.row(_, let index), inside: true) where result.clickCount == 2:
+            openDetails(at: index)
             draw()
         default: break
         }
@@ -247,7 +276,7 @@ final class ScrollingExample {
         pendingOffsets[pane] = offset == displayed ? nil : offset
         guard !scrollFrameScheduled else { return }
         scrollFrameScheduled = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(16)) { [weak self] in
+        scheduleScrollFrame { [weak self] in
             guard let self else { return }
             scrollFrameScheduled = false
             drawPendingScroll()
@@ -271,8 +300,7 @@ final class ScrollingExample {
     }
 
     private func browse(_ movement: TerminalScrollMovement) {
-        let pane: Pane = showsTableAndModal ? (focusesRight ? .modal : .table) : (focusesRight ? .list : .text)
-        browse(movement, in: pane)
+        browse(movement, in: focusedPane)
     }
 
     private func moveTableSelection(_ movement: TerminalScrollMovement) {
@@ -306,11 +334,11 @@ final class ScrollingExample {
             case .list: list.scrollOffset = offset
             case .table: tableOffset = offset
             case .modal: modal.scrollOffset = offset
-            case .help: help.scrollOffset = offset
+            case .help, .details: overlay?.modal.scrollOffset = offset
             }
         }
         pendingOffsets.removeAll(keepingCapacity: true)
-        let hasHint = size.height >= 4 && (!showsHelp || size.width < 34)
+        let hasHint = size.height >= 4 && (overlay == nil || size.width < 34)
         let hintHeight = hasHint ? 1 : 0
         let bodyHeight = max(0, size.height - hintHeight - 1)
         let left = TerminalFrame(column: 0, line: 0, width: size.width / 2, height: bodyHeight)
@@ -321,7 +349,7 @@ final class ScrollingExample {
         modalArea = right
         updateScrollbars()
         var canvas = TerminalCanvas(size: size)
-        let scope: Target? = showsHelp ? .command(.close) : nil
+        let scope = overlay.map { Target.focus($0.pane) }
         var map = TerminalHitMap<Target>(exclusiveScope: scope)
         let selectedStyle = isCopyingText ? TerminalStyle.plain : TerminalStyle(isReversed: true)
         layouts.removeAll(keepingCapacity: true)
@@ -332,9 +360,9 @@ final class ScrollingExample {
                 map.add(.focus(pane), in: layout.contentFrame, clippedTo: layout.visibleFrame)
             }
         }
-        if showsHelp {
+        if let overlay {
             let area = TerminalFrame(column: 0, line: 0, width: size.width, height: bodyHeight)
-            register(help.drawWithLayout(on: &canvas, in: area).scroll, for: .help)
+            register(overlay.modal.drawWithLayout(on: &canvas, in: area).scroll, for: overlay.pane)
         } else if showsTableAndModal {
             canvas.drawBox(frame: left, title: "Table", focused: !focusesRight)
             table.selectedRowStyle = selectedStyle
@@ -365,7 +393,7 @@ final class ScrollingExample {
             drawFooter(on: &canvas, in: footer, hasHint: hasHint, map: &map, scope: scope)
         }
         output("\u{1B}[H" + canvas.snapshot().ansiText.replacingOccurrences(of: "\n", with: "\r\n"))
-        interaction.update(map)
+        interaction.update(map, terminalSize: size)
         if interaction.captured == nil { drag = nil }
     }
 
@@ -395,21 +423,29 @@ final class ScrollingExample {
                                   retentionPriority: priority, actionID: command.rawValue)
         }
         let copy = item(.copyText, "c", "Copy text", compact: "Copy", priority: 24)
-        var items = showsHelp ? [item(.close, "Esc", "Close help", compact: "Close"), copy, item(.quit, "q", "Quit")] : [
-            item(.text, "1", "Text/List", compact: "Text"),
-            item(.table, "2", "Table/Modal", compact: "Table"),
-            item(.spacing, "s", "Toggle spacing", compact: "Gap", priority: 0),
-            copy,
-            item(.help, "?", "Help", priority: 20), item(.quit, "q", "Quit", priority: 15)
-        ]
+        let overlayName = overlay?.pane.rawValue
+        var items: [TerminalStatusBarItem]
+        if let overlayName {
+            items = [item(.close, "Esc", "Close \(overlayName)", compact: "Close"), copy, item(.quit, "q", "Quit")]
+        } else {
+            items = [
+                item(.text, "1", "Text/List", compact: "Text"),
+                item(.table, "2", "Table/Modal", compact: "Table"),
+                item(.spacing, "s", "Toggle spacing", compact: "Gap", priority: 0),
+                copy,
+                item(.help, "?", "Help", priority: 20), item(.quit, "q", "Quit", priority: 15)
+            ]
+        }
         if hasHint {
             // The compact view, copy, help and quit buttons together need 41 cells.
             let copyWidth = frame.width < 41 ? min(frame.width, copy.shortcut.count + copy.label.count + 3) : 0
             let hintWidth = frame.width - copyWidth
-            let pane = showsTableAndModal ? (focusesRight ? "Modal" : "Table") : (focusesRight ? "List" : "Text")
+            let pane = focusedPane.rawValue.capitalized
             let short = "Focus: \(pane)   Spacing: \(scrollbar.contentSpacing)"
-            let full = "\(short)   › selected row   Wheel to scroll · Click row to select"
-            let hints = showsHelp ? ["Wheel to scroll help", "Help"] : [full, short, "Focus: \(pane)", pane]
+            let clicks = "Click to select · Double-click for details"
+            let hints = overlayName.map { ["Wheel to scroll \($0)", $0.capitalized] } ?? [
+                "\(short)   › selected row   Wheel to scroll · \(clicks)", "\(short)   \(clicks)", short, "Focus: \(pane)", pane
+            ]
             if let hint = hints.first(where: { TerminalDisplayWidth.width(of: $0) <= hintWidth }) {
                 canvas.draw(hint, column: frame.column, line: frame.line - 1, maxWidth: hintWidth)
             }
