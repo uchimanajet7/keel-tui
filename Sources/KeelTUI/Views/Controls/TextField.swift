@@ -174,8 +174,18 @@ public struct TextField: View, PrimitiveView {
                 let stationary = point.column == lastPointer?.point.column
                 let released = stationary ? lastPointer ?? hit : hit
                 lastPointer = nil
+                if clickCount == 1 {
+                    if !stationary {
+                        selection.placeCaret(at: offset)
+                        revealCaret()
+                        layer.invalidate()
+                    }
+                    // Compare viewports after the caret has been revealed, even when it moved on release.
+                    clickBeforeScroll = released.firstColumn != firstColumn ? released : nil
+                    return
+                }
                 let first = clickBeforeScroll
-                clickBeforeScroll = clickCount == 1 && released.firstColumn != firstColumn ? released : nil
+                clickBeforeScroll = nil
                 let word = first?.point == point && first?.origin == origin ? first?.character : released.character
                 if clickCount == 2, let word {
                     selection.selectWord(at: word)

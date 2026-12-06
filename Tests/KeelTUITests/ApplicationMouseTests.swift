@@ -640,6 +640,31 @@ final class ApplicationMouseTests: XCTestCase {
         }
     }
 
+    func testDoubleClickSelectsTheWideCharacterAtTheRightEdgeAfterScrolling() {
+        // 海 spans columns 3 and 4. The first click scrolls on release from column 3, or on press in column 4.
+        for pressColumn in [3, 4] {
+            var draft = "...海 dog", writes: [String] = []
+            let field = TextField(text: Binding(get: { draft }, set: { draft = $0 }), onSubmit: {})
+            let app = Application(rootView: field, runLoopType: .dispatch, mouseMode: .buttonMotion,
+                                  interaction: .init(clickInterval: .milliseconds(400)), write: { writes.append($0) })
+            let fullSize = Size(width: 12, height: 1)
+            app.display(size: fullSize)
+            app.receive(Data(click(0, 0).utf8))
+            app.display(size: Size(width: 5, height: 1))
+
+            let start = ContinuousClock.now
+            let firstClick = report(pressColumn, 0) + report(4, 0, release: true)
+            app.receive(Data(firstClick.utf8), receivedAt: start)
+            app.receive(Data(click(4, 0).utf8), receivedAt: start + .milliseconds(100))
+
+            writes.removeAll()
+            app.display(size: fullSize)
+            XCTAssertEqual(highlightedOffsets(in: writes), [3], "First press at column \(pressColumn)")
+            app.receive(Data("X".utf8))
+            XCTAssertEqual(draft, "...X dog", "First press at column \(pressColumn)")
+        }
+    }
+
     func testClippedWideGlyphCannotSelectAnInvisibleWord() {
         var draft = "A日本"
         let field = TextField(text: Binding(get: { draft }, set: { draft = $0 }), onSubmit: {})
