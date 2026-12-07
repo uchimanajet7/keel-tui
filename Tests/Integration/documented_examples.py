@@ -128,6 +128,42 @@ class DocumentedExamples(unittest.TestCase):
             tty.wait_for("Runs 2")
             tty.quit()
 
+    def test_public_click_and_text_selection_examples(self):
+        guide = CATALOG / "MouseInput.md"
+        (self.package / "Package.swift").write_text(listing(CATALOG / "KeelTUI.md", "import PackageDescription"))
+        examples = [listing(guide, marker) for marker in ("struct StopRow", "struct StopListInput", "struct RouteNote")]
+        self.build("\n".join(examples) + """
+let size = TerminalSize(width: 20, height: 1)
+let row = TerminalFrame(column: 0, line: 0, width: 20, height: 1)
+var stops = StopListInput()
+stops.update(rows: [("Pier", row)], route: "Harbor", size: size)
+var selected: [String] = [], opened: [String] = []
+var note = RouteNote()
+note.selection.synchronize("橋 landing")
+var map = TerminalHitMap<String>()
+map.add("note", in: row)
+var pointer = TerminalPointerInteraction<String>()
+pointer.update(map, terminalSize: size)
+let time = ContinuousClock.now
+for _ in 0..<2 {
+    for kind: TerminalPointerEvent.Kind in [.press(.primary), .release(.primary)] {
+        let event = TerminalPointerEvent(kind, at: .init(column: 1, line: 0))
+        stops.handle(.pointer(event), receivedAt: time, select: { selected.append($0) }, open: { opened.append($0) })
+        if let result = pointer.handle(event, receivedAt: time) {
+            note.handle(result.gesture, clickCount: result.clickCount, column: event.position.column)
+        }
+    }
+}
+precondition(selected == ["Pier"] && opened == ["Pier"])
+precondition(note.selection.range == 0..<1)
+note.selection.replaceSelection(with: "Ferry")
+let stop = StopRow(stop: note.selection.text, route: "Harbor", select: {}, open: {})
+Application(rootView: stop, mouseMode: .buttonMotion).start()
+""")
+        with Terminal(self.package, 20) as tty:
+            tty.wait_for("Ferry landing")
+            tty.quit()
+
 
 if __name__ == "__main__":
     unittest.main()

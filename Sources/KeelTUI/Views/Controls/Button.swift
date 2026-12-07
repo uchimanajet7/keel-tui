@@ -1,5 +1,10 @@
 import Foundation
 
+private struct ButtonClickIdentity: Hashable {
+    let id: AnyHashable
+    let owner: AnyHashable
+}
+
 /// How a button marks keyboard focus within its visible label.
 public enum ButtonFocusStyle {
     /// Reverse the terminal's foreground and background for the focused label.
@@ -13,6 +18,7 @@ public struct Button<Label: View>: View, PrimitiveView {
     let focusStyle: ButtonFocusStyle
     let hover: () -> Void
     let action: () -> Void
+    private var doubleClick: (identity: ButtonClickIdentity, perform: () -> Void)?
 
     public init(action: @escaping () -> Void, hover: @escaping () -> Void = {}, @ViewBuilder label: () -> Label) {
         self.init(focusStyle: .inverted, action: action, hover: hover, label: label)
@@ -33,11 +39,20 @@ public struct Button<Label: View>: View, PrimitiveView {
         self.hover = hover
     }
 
+    /// Run the ordinary action on the first click and this action on the second.
+    /// Supply a stable record ID and input owner across redraws. Later clicks in the same series do nothing.
+    public func onDoubleClick(id: some Hashable, in owner: some Hashable, perform: @escaping () -> Void) -> Self {
+        var button = self
+        button.doubleClick = (ButtonClickIdentity(id: AnyHashable(id), owner: AnyHashable(owner)), perform)
+        return button
+    }
+
     static var size: Int? { 1 }
 
     func buildNode(_ node: Node) {
         node.addNode(at: 0, Node(view: label.view))
         let control = ButtonControl(action: action, hover: hover)
+        control.doubleClick = doubleClick
         control.label = node.children[0].control(at: 0)
         control.addSubview(control.label, at: 0)
         control.buttonLayer?.focusStyle = focusStyle
@@ -49,6 +64,7 @@ public struct Button<Label: View>: View, PrimitiveView {
         let control = node.control as! ButtonControl
         control.buttonLayer?.focusStyle = focusStyle
         control.action = action
+        control.doubleClick = doubleClick
         control.hover = hover
         node.children[0].update(using: label.view)
     }
@@ -56,6 +72,7 @@ public struct Button<Label: View>: View, PrimitiveView {
     private class ButtonControl: Control {
         var action: () -> Void
         var hover: () -> Void
+        var doubleClick: (identity: ButtonClickIdentity, perform: () -> Void)?
         var label: Control!
         weak var buttonLayer: ButtonLayer?
 
@@ -80,12 +97,20 @@ public struct Button<Label: View>: View, PrimitiveView {
         }
 
         override func addPointerRegions(to layout: inout ControlPointerLayout, frame: TerminalFrame, clip: TerminalFrame) {
-            layout.addButton(self, in: clip)
+            layout.addButton(ControlPointerTarget(control: self, identity: doubleClick?.identity), in: clip)
         }
 
-        override func handlePointer(_ gesture: TerminalPointerGesture<ControlPointerTarget>, at point: TerminalPoint, origin: TerminalPoint) {
-            if case .release(_, inside: true) = gesture {
+        override func handlePointer(_ gesture: TerminalPointerGesture<ControlPointerTarget>, clickCount: Int?,
+                                    at point: TerminalPoint, origin: TerminalPoint) {
+            guard case .release(_, inside: true) = gesture else { return }
+            guard let doubleClick else {
                 action()
+                return
+            }
+            switch clickCount {
+            case 1: action()
+            case 2: doubleClick.perform()
+            default: break
             }
         }
 

@@ -339,8 +339,27 @@ The repository includes five executable example packages. All five can be operat
 - [ToDoList](Examples/ToDoList) starts in the New task field. Enter or Add task saves it, Delete removes one row, and Undo restores its place.
 - [Scrolling](Examples/Scrolling) lets you browse 12 walks and 60 distinct stops. A `›` marks the selected stop. To copy part of a name or note, choose **Copy text** (`c`), drag over the letters, press **Cmd+C**, then **Esc** to return.
 
-Run an example with `swift run` from its directory. From the repository root,
-run the library tests with `swift test`, the Flags tests with
+From the repository root, run the command for the example you want to try.
+If you are already in the example's directory, run `swift run`.
+
+| Example | Command from the repository root |
+| --- | --- |
+| Colors | `swift run --package-path Examples/Colors` |
+| Flags | `swift run --package-path Examples/Flags` |
+| Numbers | `swift run --package-path Examples/Numbers` |
+| ToDoList | `swift run --package-path Examples/ToDoList` |
+| Scrolling | `swift run --package-path Examples/Scrolling` |
+
+On macOS, if `swift run` reports `ld: warning: search path '…' not found` for a
+path under `/Library/Developer/CommandLineTools`, set `DEVELOPER_DIR` to Xcode's
+`Contents/Developer` directory for that command. For example, this starts
+ToDoList with Xcode installed at `/Applications/Xcode.app`.
+
+```sh
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift run --package-path Examples/ToDoList
+```
+
+From the repository root, run the library tests with `swift test`, the Flags tests with
 `swift test --package-path Examples/Flags`, and the Scrolling tests with
 `swift test --package-path Examples/Scrolling`. If the selected Command Line Tools lack
 XCTest, use an installed Xcode toolchain, for example

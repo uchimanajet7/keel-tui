@@ -117,6 +117,134 @@ retains its grab position until release, including outside the bar. In a custom 
 supports the wheel. Blank spacing and a hidden or reserved-only bar offer no button actions.
 Keyboard focus movement still reveals the newly focused control.
 
+## Consecutive clicks
+
+A row can select on the first release and open on the second. Give the row a stable ID
+and identify the screen that owns it. This example uses stops from the Scrolling example.
+
+```swift
+import KeelTUI
+
+struct StopRow: View {
+    let stop: String
+    let route: String
+    let select: () -> Void
+    let open: () -> Void
+
+    var body: some View {
+        Button(stop, action: select)
+            .onDoubleClick(id: stop, in: route, perform: open)
+    }
+}
+```
+
+The first click calls `select` immediately. The second calls `open` once. Further clicks
+in that series have no action. Enter and Space call the button's ordinary action.
+Provide a visible button or a keyboard action for opening the selection as well.
+
+In a custom loop, use the same interaction for all reports, including misses. Install the
+new map after each draw. Scope each row to its screen, using a stable record ID across
+selection redraws. Call `cancel()` when leaving the screen or disabling mouse reporting.
+
+```swift
+import KeelTUI
+
+struct StopListInput {
+    var pointer = TerminalPointerInteraction<String>()
+
+    mutating func update(rows: [(stop: String, frame: TerminalFrame)], route: String, size: TerminalSize) {
+        var map = TerminalHitMap<String>(exclusiveScope: route)
+        for row in rows { map.add(row.stop, in: row.frame, scope: route) }
+        pointer.update(map, terminalSize: size)
+    }
+
+    mutating func handle(_ event: TerminalInputEvent, receivedAt time: ContinuousClock.Instant,
+                         select: (String) -> Void, open: (String) -> Void) {
+        guard case .pointer(let report) = event else {
+            pointer.interruptClicks()
+            return
+        }
+        guard let result = pointer.handle(report, receivedAt: time),
+              case .release(let stop, inside: true) = result.gesture else { return }
+        switch result.clickCount {
+        case 1: select(stop)
+        case 2: open(stop)
+        default: break
+        }
+    }
+}
+```
+
+Sample the monotonic clock when a read arrives. SGR reports carry coordinates and button
+state. They omit physical event times, so reports delivered in one read may share a time.
+The interval from one qualifying release to the next includes both endpoints. The default
+uses the macOS double-click setting, with a 500 ms fallback when AppKit supplies no
+positive interval. Supply `init(clickInterval:)` and explicit instants
+to replay input. Press and release may differ by one cell on each axis, as may successive
+release positions. A reported drag always ends the series, even if it returns to its origin.
+The button and modifiers must match through each click and across releases. A wheel, a
+different button, a missed press or an outside release interrupts the series. Keys and
+pastes interrupt it via `interruptClicks()`. Removing, disabling or fully covering the
+target, changing its scope or resizing also ends the series. Counts continue with 3, 4
+and so on until an interruption. [XTerm mouse tracking](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html#h2-Mouse-Tracking) · [macOS double-click interval](https://developer.apple.com/documentation/appkit/nsevent/doubleclickinterval)
+
+## Editing a selection
+
+Double-click a word in a `TextField` to select it. Either cell of a fully displayed
+wide character selects its word. A clipped glyph has no word hit. If the first click scrolls the field to reveal the caret, a second
+click in the same cell still selects the word you pointed at. The field shows the
+selection in reverse video. Typing, pasting or pressing Backspace replaces it once.
+A third press places the caret again.
+
+Custom editors can retain a ``TerminalTextSelection`` for a draft. Its anchor and caret
+are offsets in Swift Characters in the entire logical string. `range` orders the two
+ends even when dragging backwards. Drawing, line wrapping, paste policy and submission
+belong to the editor.
+
+```swift
+import KeelTUI
+
+struct RouteNote {
+    var selection = TerminalTextSelection("桜橋 Bridge")
+
+    // Route the note field's gesture here, using the column in its displayed text.
+    mutating func handle(_ gesture: TerminalPointerGesture<String>, clickCount: Int?, column: Int) {
+        let cells = TerminalTextCells(selection.text)
+        let insertion = cells.insertionOffset(atColumn: column)
+        switch gesture {
+        case .press: selection.placeCaret(at: insertion)
+        case .drag: selection.extend(to: insertion)
+        case .release:
+            if clickCount == 2, let character = cells.characterOffset(atColumn: column) {
+                selection.selectWord(at: character)
+            } else if clickCount == nil {
+                selection.extend(to: insertion)
+            } else {
+                selection.placeCaret(at: insertion)
+            }
+        case .wheel: break
+        }
+    }
+}
+```
+
+Route typing and paste text to `selection.replaceSelection(with:)` and Backspace to
+`selection.deleteBackward()`. Write `selection.text` back to the draft. For a wrapped row, use the drawn `TerminalTextHit`'s
+`characterRange.lowerBound` for the pointed character. Use the upper bound for a
+trailing-cell insertion. Add the logical line's starting offset if your viewport uses
+separate input lines. Highlight each visible character contained in `range`.
+At or beyond the end of a line there is no glyph. Place the caret at that line's end.
+An empty draft has one insertion position, zero.
+
+Word selection uses Foundation's localized word enumeration. Japanese boundaries may vary
+with the system's linguistic data and locale. Each word includes whole Swift Characters.
+Whitespace, punctuation outside a word, and other unsegmented symbols select the single
+pointed Character. `placeCaret(at:)` clears the selection. `deleteBackward()` removes the
+selection or the previous Character at an empty selection. Call `synchronize(_:)` when
+the caller's draft changes. An equal byte sequence preserves the selection. A different
+sequence discards it and places the caret at the end of the incoming text.
+[Foundation localized enumeration](https://developer.apple.com/documentation/foundation/nsstring/enumerationoptions/localized) · [Unicode word boundaries](https://www.unicode.org/reports/tr29/#Word_Boundaries)
+
 ## An application-owned loop
 
 This function receives bytes and resize notifications in one stream. Its owner finishes the stream on EOF or a handled interruption. Each resize redraws the screen and replaces its hit regions before the next click. The function draws a

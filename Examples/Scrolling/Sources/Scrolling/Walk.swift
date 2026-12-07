@@ -4,6 +4,16 @@ struct Walk {
     let note: String
     let stops: [String]
 
+    struct Stop {
+        let walk: Walk
+        let index: Int
+        var name: String { walk.stops[index] }
+    }
+
+    static let stopsByRow = guide.flatMap { walk in
+        walk.stops.indices.map { Stop(walk: walk, index: $0) }
+    }
+
     static let guide = [
         Walk(name: "Harbor walk",
              note: "On the quay sign, Cafe\u{301} ends in e\u{301} (e with an acute accent). Follow the blue rail down to the ferry.",
